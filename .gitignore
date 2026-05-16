@@ -1,0 +1,15 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.npm-cache
+.pnpm-store
+apps/api-server/data/*.jsonl
+apps/api-server/data/*.log
+.*.log
+*.tsbuildinfo
+.codex-logs
+.playwright-cli
+docker-compose.yml.orig
+.DS_Store

@@ -1,0 +1,150 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Teacher {
+  id           String   @id @default(cuid())
+  name         String
+  phone        String?  @unique
+  passwordHash String?
+  schoolId     String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  lessons      Lesson[]
+}
+
+model Class {
+  id        String    @id @default(cuid())
+  schoolId  String?
+  name      String
+  grade     String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  students  Student[]
+  lessons   Lesson[]
+}
+
+model Student {
+  id           String              @id @default(cuid())
+  classId      String?
+  displayName  String
+  avatar       String?
+  studentNo    String?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  class        Class?              @relation(fields: [classId], references: [id])
+  devices      Device[]
+  participants LessonParticipant[]
+  events       OperationEvent[]
+  results      StudentActivityResult[]
+}
+
+model Device {
+  id          String    @id @default(cuid())
+  studentId   String?
+  deviceName  String
+  deviceCode  String    @unique
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  student     Student?  @relation(fields: [studentId], references: [id])
+}
+
+model ActivityTemplate {
+  id          String   @id @default(cuid())
+  type        String
+  title       String
+  description String?
+  configJson  Json
+  createdBy   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  activities  LessonActivity[]
+}
+
+model Lesson {
+  id           String              @id @default(cuid())
+  teacherId    String?
+  classId      String?
+  title        String
+  roomCode     String              @unique
+  status       String
+  startedAt    DateTime?
+  endedAt      DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  teacher      Teacher?            @relation(fields: [teacherId], references: [id])
+  class        Class?              @relation(fields: [classId], references: [id])
+  participants LessonParticipant[]
+  activities   LessonActivity[]
+  events       OperationEvent[]
+  results      StudentActivityResult[]
+}
+
+model LessonParticipant {
+  id           String    @id @default(cuid())
+  lessonId     String
+  studentId    String
+  deviceId     String?
+  joinTime     DateTime  @default(now())
+  leaveTime    DateTime?
+  onlineStatus String
+  lesson       Lesson    @relation(fields: [lessonId], references: [id])
+  student      Student   @relation(fields: [studentId], references: [id])
+}
+
+model LessonActivity {
+  id                 String   @id @default(cuid())
+  lessonId           String
+  activityTemplateId String?
+  activityConfigJson Json
+  sortOrder          Int
+  status             String
+  startedAt          DateTime?
+  endedAt            DateTime?
+  lesson             Lesson   @relation(fields: [lessonId], references: [id])
+  template           ActivityTemplate? @relation(fields: [activityTemplateId], references: [id])
+  events             OperationEvent[]
+  results            StudentActivityResult[]
+}
+
+model OperationEvent {
+  id               String   @id @default(cuid())
+  lessonId         String
+  lessonActivityId String?
+  studentId        String
+  eventType        String
+  eventPayloadJson Json
+  seq              Int
+  clientTimestamp  DateTime
+  serverTimestamp  DateTime @default(now())
+  createdAt        DateTime @default(now())
+  lesson           Lesson   @relation(fields: [lessonId], references: [id])
+  activity         LessonActivity? @relation(fields: [lessonActivityId], references: [id])
+  student          Student  @relation(fields: [studentId], references: [id])
+
+  @@index([lessonId, studentId, seq])
+}
+
+model StudentActivityResult {
+  id               String   @id @default(cuid())
+  lessonId         String
+  lessonActivityId String?
+  studentId        String
+  status           String
+  correctCount     Int
+  wrongCount       Int
+  totalCount       Int
+  durationMs       Int
+  score            Int
+  resultJson       Json
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  lesson           Lesson   @relation(fields: [lessonId], references: [id])
+  activity         LessonActivity? @relation(fields: [lessonActivityId], references: [id])
+  student          Student  @relation(fields: [studentId], references: [id])
+}

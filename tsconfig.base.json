@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "strict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "@smart-classroom/shared-types": [
+        "packages/shared-types/src/index.ts"
+      ],
+      "@smart-classroom/game-engine": [
+        "packages/game-engine/src/index.ts"
+      ],
+      "@smart-classroom/game-renderer": [
+        "packages/game-renderer/src/index.tsx"
+      ]
+    }
+  }
+}

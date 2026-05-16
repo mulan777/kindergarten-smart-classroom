@@ -1,0 +1,45 @@
+# Node deps - 必须排除，否则会破坏 pnpm 在容器内重建的符号链接结构
+**/node_modules
+.pnpm-store
+.npm-cache
+
+# Build outputs
+**/dist
+**/build
+**/.next
+**/.vite
+**/.turbo
+**/.cache
+
+# Logs
+**/*.log
+**/.*.log
+.codex-logs
+
+# Env
+.env
+.env.*
+!.env.example
+
+# Editor / IDE
+.vscode
+.idea
+.history
+**/*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Git / docker
+.git
+.gitignore
+.gitattributes
+docker-compose.yml.orig
+docker-compose.override.yml
+
+# Test data we don't need in image
+apps/api-server/data/operation-events.jsonl
+
+# Misc
+.playwright-cli

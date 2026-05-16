@@ -1,0 +1,202 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #f3faf6;
+  color: #172026;
+  font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  border: 0;
+  border-radius: 8px;
+  background: #0f766e;
+  color: #ffffff;
+  cursor: pointer;
+  font-weight: 900;
+}
+
+input {
+  width: 100%;
+  border: 2px solid #b8c8c0;
+  border-radius: 8px;
+  padding: 18px 20px;
+  color: #172026;
+  font-size: 30px;
+  font-weight: 900;
+  text-align: center;
+}
+
+.student-app {
+  min-height: 100vh;
+}
+
+.student-entry {
+  display: grid;
+  gap: 22px;
+  width: min(620px, calc(100vw - 32px));
+  margin: 0 auto;
+  padding-top: 14vh;
+}
+
+.student-entry h1,
+.student-page h1 {
+  margin: 0;
+  font-size: clamp(34px, 7vw, 64px);
+  line-height: 1.05;
+}
+
+.student-entry label {
+  display: grid;
+  gap: 10px;
+  font-size: 22px;
+  font-weight: 900;
+}
+
+.student-entry button,
+.student-page__head button,
+.student-choice {
+  min-height: 58px;
+  padding: 0 24px;
+  font-size: 22px;
+}
+
+.student-copy {
+  margin: 0;
+  color: #51615b;
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  color: #0f766e;
+  font-size: 18px;
+  font-weight: 900;
+}
+
+.student-page {
+  display: grid;
+  gap: 18px;
+  min-height: 100vh;
+  padding: 22px;
+}
+
+.student-page--game {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.student-page--game > :last-child {
+  min-height: 0;
+}
+
+.student-page__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.student-picker {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.student-choice {
+  min-height: 94px;
+  background: #ffffff;
+  color: #172026;
+  border: 2px solid #b8c8c0;
+}
+
+.student-choice:active {
+  border-color: #0f766e;
+  color: #0f766e;
+}
+
+.room-badge {
+  border: 1px solid #b8c8c0;
+  border-radius: 8px;
+  padding: 12px 16px;
+  background: #ffffff;
+  color: #d9480f;
+  font-weight: 900;
+}
+
+.connection {
+  position: fixed;
+  z-index: 12;
+  top: 12px;
+  right: 12px;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: #d9480f;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 900;
+}
+
+.connection--on {
+  background: #0f766e;
+}
+
+.student-toast {
+  position: fixed;
+  z-index: 20;
+  left: 50%;
+  bottom: 18px;
+  width: min(520px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  border-radius: 8px;
+  padding: 14px 18px;
+  background: #b42318;
+  color: #ffffff;
+  text-align: center;
+  font-weight: 900;
+}
+
+@media (max-width: 820px) {
+  .student-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .student-page {
+    padding: 14px;
+  }
+
+  .student-page--game {
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .student-page__head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .student-page__head h1 {
+    font-size: clamp(24px, 7vw, 34px);
+  }
+
+  .room-badge {
+    padding: 10px 12px;
+    font-size: 14px;
+  }
+
+  .student-picker {
+    grid-template-columns: 1fr;
+  }
+}

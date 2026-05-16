@@ -1,0 +1,22 @@
+{
+  "name": "kindergarten-smart-classroom",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "pnpm --filter @smart-classroom/api-server dev",
+    "dev:teacher": "pnpm --filter @smart-classroom/teacher-web dev",
+    "dev:student": "pnpm --filter @smart-classroom/student-web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@babel/generator": "7.29.1",
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  }
+}
