@@ -65,6 +65,34 @@ export default function App() {
     socket.on("connect", () => {
       setConnected(true);
       setError("");
+      // 刷新页面后自动重连之前的课堂
+      const savedLessonId = localStorage.getItem("smart-classroom:teacher:lessonId");
+      const savedTeacherName = localStorage.getItem("smart-classroom:teacher:name");
+      const savedClassName = localStorage.getItem("smart-classroom:teacher:className");
+      const savedView = localStorage.getItem("smart-classroom:teacher:view") as ViewName | null;
+      if (savedTeacherName) setTeacherName(savedTeacherName);
+      if (savedClassName) setClassName(savedClassName);
+      if (savedLessonId) {
+        socket.emit(
+          "teacher:join_lesson",
+          { lessonId: savedLessonId },
+          (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
+            if (response && response.ok) {
+              setSnapshot(response.snapshot);
+              // 恢复上次的视图（monitor/wait/zoom）
+              if (savedView === "monitor" || savedView === "wait" || savedView === "zoom" || savedView === "results") {
+                setView(savedView);
+              } else {
+                setView(response.snapshot.lesson.status === "running" ? "monitor" : "wait");
+              }
+            } else {
+              // lesson 不存在了，清掉
+              localStorage.removeItem("smart-classroom:teacher:lessonId");
+              localStorage.removeItem("smart-classroom:teacher:view");
+            }
+          }
+        );
+      }
     });
 
     socket.on("disconnect", () => {
@@ -191,6 +219,10 @@ export default function App() {
         }
         setSnapshot(response.snapshot);
         setView("wait");
+        localStorage.setItem("smart-classroom:teacher:lessonId", response.snapshot.lesson.id);
+        localStorage.setItem("smart-classroom:teacher:name", teacherName);
+        localStorage.setItem("smart-classroom:teacher:className", className);
+        localStorage.setItem("smart-classroom:teacher:view", "wait");
       }
     );
   };
@@ -214,6 +246,7 @@ export default function App() {
         }
         setSnapshot(response.snapshot);
         setView("monitor");
+        localStorage.setItem("smart-classroom:teacher:view", "monitor");
       }
     );
   };
@@ -223,6 +256,8 @@ export default function App() {
       return;
     }
 
+    localStorage.removeItem("smart-classroom:teacher:lessonId");
+    localStorage.removeItem("smart-classroom:teacher:view");
     socketRef.current?.emit(
       "teacher:end_lesson",
       { lessonId: snapshot.lesson.id },

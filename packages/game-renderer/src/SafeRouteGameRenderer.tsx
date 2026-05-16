@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { createInitialState } from "@smart-classroom/game-engine";
 import type {
   Direction,
@@ -31,11 +31,25 @@ const DIRECTION_LABELS: Record<Direction, string> = {
 };
 
 const DIRECTION_TEXT: Record<Direction, string> = {
-  up: "向上",
-  right: "向右",
-  down: "向下",
-  left: "向左"
+  up: "↑",
+  right: "→",
+  down: "↓",
+  left: "←"
 };
+
+// 角色映射：根据角色名/起点标签返回头像 emoji
+function getCharacterAvatar(characterName: string): string {
+  const name = characterName ?? "";
+  if (name.includes("派派")) return "👦";
+  if (name.includes("麦麦")) return "👧";
+  if (name.includes("老师")) return "👩‍🏫";
+  if (name.includes("妈妈")) return "👩";
+  if (name.includes("爸爸")) return "👨";
+  // fallback: 根据末字简单判别
+  if (/[男]/.test(name)) return "👦";
+  if (/[女]/.test(name)) return "👧";
+  return "🧒";
+}
 
 export function SafeRouteGameRenderer({
   config,
@@ -58,6 +72,25 @@ export function SafeRouteGameRenderer({
   const cols = activeTask.layout[0]?.length ?? 1;
   const isThumbnail = variant === "thumbnail";
   const canSubmit = effectiveState.correctCount >= effectiveState.totalCount && effectiveState.totalCount > 0;
+  const characterAvatar = getCharacterAvatar(activeTask.characterName);
+  // 弹窗：用于检查反馈与通关庆祝
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "fail" | "win"; message: string } | null>(null);
+  const lastIsCorrect = activeTaskState?.isCorrect;
+  const lastIsSolved = activeTaskState?.isSolved;
+  useEffect(() => {
+    if (!interactive) return;
+    if (lastIsSolved) {
+      setFeedback({ kind: "win", message: `太棒啦！${activeTask.characterName}找到了最短的安全路线 🎉` });
+      return;
+    }
+    if (lastIsCorrect === false) {
+      setFeedback({ kind: "fail", message: "这条路线还不对，再想想看～" });
+    }
+  }, [lastIsCorrect, lastIsSolved, activeTask.id, interactive, activeTask.characterName]);
+  // 角色当前所在的位置（从起点走过若干步后的格子）
+  const characterPos = trace.current;
+  // 角色是否已经从起点离开
+  const hasMoved = (activeTaskState?.steps?.length ?? 0) > 0 && trace.valid;
 
   const emit = (event: OperationEvent) => {
     onOperationEvent?.(event);
@@ -126,7 +159,10 @@ export function SafeRouteGameRenderer({
         <div className="sr-renderer__header">
           <div>
             <p className="sr-renderer__eyebrow">{config.title}</p>
-            <h2>{activeTask.sceneTitle} · {activeTask.characterName}</h2>
+            <h2>
+              <span className="sr-renderer__avatar" aria-hidden>{characterAvatar}</span>
+              {activeTask.characterName} · {activeTask.sceneTitle}
+            </h2>
             <p className="sr-renderer__prompt">{activeTask.prompt}</p>
           </div>
           <div className="sr-renderer__progress">
@@ -150,6 +186,7 @@ export function SafeRouteGameRenderer({
             return (
               <div key={task.id} className={statusClass}>
                 <strong>
+                  <span className="sr-task-chip__avatar" aria-hidden>{getCharacterAvatar(task.characterName)}</span>
                   {index + 1}. {task.sceneTitle}
                 </strong>
                 <span>{task.characterName}</span>
@@ -177,33 +214,54 @@ export function SafeRouteGameRenderer({
                 const isStart = activeTask.start.row === rowIndex && activeTask.start.col === colIndex;
                 const exit = activeTask.exits.find((candidate) => candidate.row === rowIndex && candidate.col === colIndex);
                 const isVisited = trace.visited.has(key);
-                const isEnd = trace.current.row === rowIndex && trace.current.col === colIndex;
+                const isCharacterHere = characterPos.row === rowIndex && characterPos.col === colIndex;
                 const className = [
                   "sr-cell",
                   isBlocked ? "sr-cell--blocked" : "sr-cell--open",
                   isVisited ? "sr-cell--visited" : "",
                   isStart ? "sr-cell--start" : "",
                   exit ? "sr-cell--exit" : "",
-                  isEnd ? "sr-cell--current" : ""
+                  isCharacterHere ? "sr-cell--character" : ""
                 ]
                   .filter(Boolean)
                   .join(" ");
 
                 return (
                   <div className={className} key={key}>
-                    {isStart ? <span className="sr-cell__badge">{activeTask.startLabel}</span> : null}
-                    {exit ? <span className="sr-cell__exit">{exit.label.slice(-1)}</span> : null}
+                    {/* 起点房间号小标签：只在角色已经离开起点时显示，避免和角色头像重叠 */}
+                    {isStart && hasMoved ? (
+                      <span className="sr-cell__badge">{activeTask.startLabel}</span>
+                    ) : null}
+                    {/* 出口标志：绿色门 + 文字 */}
+                    {exit ? (
+                      <span className="sr-cell__exit" aria-label={exit.label}>
+                        <span className="sr-cell__exit-icon" aria-hidden>🚪</span>
+                        <span className="sr-cell__exit-text">出口</span>
+                      </span>
+                    ) : null}
+                    {/* 角色头像：渲染在角色当前所在的格子上 */}
+                    {isCharacterHere && !isBlocked ? (
+                      <span
+                        className={`sr-character ${activeTaskState?.isSolved ? "sr-character--cheer" : ""}`}
+                        aria-label={activeTask.characterName}
+                      >
+                        <span className="sr-character__face" aria-hidden>{characterAvatar}</span>
+                        <span className="sr-character__name">{activeTask.characterName}</span>
+                      </span>
+                    ) : null}
                   </div>
                 );
               })
             )}
-            <svg className="sr-grid__overlay" viewBox={`0 0 ${cols} ${rows}`} aria-hidden="true">
+            {/* SVG 只画淡化的足迹路径线，不再画带数字的圆点 */}
+            <svg className="sr-grid__overlay" viewBox={`0 0 ${cols} ${rows}`} preserveAspectRatio="none" aria-hidden="true">
               {trace.points.slice(1).map((point, index) => {
                 const previous = trace.points[index];
                 return (
                   <line
                     key={`line-${index}`}
                     className={trace.valid ? "sr-path" : "sr-path sr-path--invalid"}
+                    vectorEffect="non-scaling-stroke"
                     x1={previous.col + 0.5}
                     y1={previous.row + 0.5}
                     x2={point.col + 0.5}
@@ -211,21 +269,6 @@ export function SafeRouteGameRenderer({
                   />
                 );
               })}
-              {trace.points.map((point, index) => (
-                <g key={`step-${index}`}>
-                  <circle
-                    className={index === 0 ? "sr-point sr-point--start" : "sr-point"}
-                    cx={point.col + 0.5}
-                    cy={point.row + 0.5}
-                    r={index === 0 ? 0.18 : 0.15}
-                  />
-                  {index > 0 ? (
-                    <text className="sr-step-number" x={point.col + 0.5} y={point.row + 0.58}>
-                      {index}
-                    </text>
-                  ) : null}
-                </g>
-              ))}
             </svg>
           </div>
         </div>
@@ -284,29 +327,48 @@ export function SafeRouteGameRenderer({
             </button>
           </div>
           <div className="sr-actions">
-            <button type="button" onClick={handleUndo} disabled={!activeTaskState?.steps.length || activeTaskState.isSolved}>
-              撤销一步
+            <button type="button" className="sr-action sr-action--undo" onClick={handleUndo} disabled={!activeTaskState?.steps.length || activeTaskState.isSolved}>
+              <span className="sr-action__icon" aria-hidden>↶</span>
+              <span className="sr-action__label">撤销</span>
             </button>
-            <button type="button" onClick={handleClear} disabled={!activeTaskState?.steps.length && !activeTaskState?.isSolved}>
-              清空路线
+            <button type="button" className="sr-action sr-action--clear" onClick={handleClear} disabled={!activeTaskState?.steps.length && !activeTaskState?.isSolved}>
+              <span className="sr-action__icon" aria-hidden>🗑</span>
+              <span className="sr-action__label">清空</span>
             </button>
-            <button type="button" onClick={handleCheck} disabled={activeTaskState?.isSolved || !activeTaskState?.steps.length}>
-              检查这一条
+            <button type="button" className="sr-action sr-action--check" onClick={handleCheck} disabled={activeTaskState?.isSolved || !activeTaskState?.steps.length}>
+              <span className="sr-action__icon" aria-hidden>🔍</span>
+              <span className="sr-action__label">检查</span>
             </button>
-            <button
-              type="button"
-              className="sr-actions__submit"
-              disabled={!canSubmit}
-              onClick={() => {
-                const event: OperationEvent = {
-                  ...buildBase(),
-                  eventType: "submit"
-                };
-                onOperationEvent?.(event);
-                onSubmit?.(event);
-              }}
-            >
-              提交活动
+            {canSubmit ? (
+              <button
+                type="button"
+                className="sr-actions__submit sr-action sr-action--submit"
+                onClick={() => {
+                  const event: OperationEvent = {
+                    ...buildBase(),
+                    eventType: "submit"
+                  };
+                  onOperationEvent?.(event);
+                  onSubmit?.(event);
+                }}
+              >
+                <span className="sr-action__icon" aria-hidden>🎯</span>
+                <span className="sr-action__label">完成</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {feedback ? (
+        <div className={`sr-feedback sr-feedback--${feedback.kind}`} role="alertdialog" aria-live="polite" onClick={() => setFeedback(null)}>
+          <div className="sr-feedback__panel" onClick={(e) => e.stopPropagation()}>
+            <div className="sr-feedback__icon" aria-hidden>
+              {feedback.kind === "win" ? "🎉" : feedback.kind === "ok" ? "✅" : "🤔"}
+            </div>
+            <p className="sr-feedback__msg">{feedback.message}</p>
+            <button type="button" className="sr-feedback__btn" onClick={() => setFeedback(null)}>
+              知道啦
             </button>
           </div>
         </div>
