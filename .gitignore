@@ -18,3 +18,5 @@ docker-compose.yml.orig
 .bak-*/
 *.bak
 *.bak-*
+apps/api-server/data/lesson-state.json
+apps/api-server/data/*.tmp

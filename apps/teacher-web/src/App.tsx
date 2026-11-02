@@ -27,6 +27,28 @@ import {
 
 const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
 const DESIGNED_ACTIVITY_STORAGE_KEY = "smart-classroom:designed-activities";
+const SEAT_STORAGE_KEY = "smart-classroom:teacher:seats";
+
+function loadSeatNames(): string[] {
+  try {
+    const raw = localStorage.getItem(SEAT_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    if (Array.isArray(parsed)) {
+      return Array.from({ length: 16 }, (_, index) => String(parsed[index] ?? ""));
+    }
+  } catch {
+    // 本地数据损坏就回到空名单
+  }
+  return Array.from({ length: 16 }, () => "");
+}
+
+function saveSeatNames(names: string[]) {
+  try {
+    localStorage.setItem(SEAT_STORAGE_KEY, JSON.stringify(names.map((name) => name.trim())));
+  } catch {
+    // 忽略存储失败
+  }
+}
 
 type ViewName = "login" | "create" | "designer" | "wait" | "monitor" | "zoom" | "results";
 type ApiAck<T> = ({ ok: true } & T) | { ok: false; error: string };
@@ -57,6 +79,12 @@ export default function App() {
   const [replayTaskRange, setReplayTaskRange] = useState<{ taskIndex: number; start: number; end: number } | null>(null);
   const [savedPreparedActivities, setSavedPreparedActivities] = useState<DesignedActivity[]>(() => loadPreparedActivities());
   const [selectedActivityId, setSelectedActivityId] = useState(DEFAULT_SAFE_ROUTE_ACTIVITY.activityId);
+  // 课堂令牌：创建课堂时服务端下发，之后所有教师操作都要带上，防止别人误操作/结束课堂
+  const [lessonToken, setLessonToken] = useState<string>(() => localStorage.getItem("smart-classroom:teacher:token") ?? "");
+  // 本班 16 个座位的真实姓名（存本地，下次建课自动带出）
+  const [seatNames, setSeatNames] = useState<string[]>(() => loadSeatNames());
+  // 一节课的环节队列（按勾选顺序），空 = 只用上面选中的那一个
+  const [queueIds, setQueueIds] = useState<string[]>([]);
 
   useEffect(() => {
     const socket = io(API_URL, {
@@ -79,7 +107,7 @@ export default function App() {
       if (savedLessonId) {
         socket.emit(
           "teacher:join_lesson",
-          { lessonId: savedLessonId },
+          { lessonId: savedLessonId, token: localStorage.getItem("smart-classroom:teacher:token") ?? "" },
           (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
             if (response && response.ok) {
               setSnapshot(response.snapshot);
@@ -116,6 +144,19 @@ export default function App() {
     });
 
     socket.on("server:student_state_update", (studentView: StudentRealtimeView) => {
+      setSnapshot((current) =>
+        current
+          ? {
+              ...current,
+              students: current.students.map((student) =>
+                student.student.id === studentView.student.id ? studentView : student
+              )
+            }
+          : current
+      );
+    });
+
+    socket.on("server:student_help", (studentView: StudentRealtimeView) => {
       setSnapshot((current) =>
         current
           ? {
@@ -253,10 +294,27 @@ export default function App() {
       return;
     }
 
+    // 环节队列：勾选了就按勾选顺序排，没勾就用当前选中的单个活动
+    const queueActivities = queueIds
+      .map((id) => availableActivityOptions.find((option) => option.id === id))
+      .filter((option): option is ActivityOption => Boolean(option))
+      .map((option) => ({ id: option.id, title: option.title, config: option.config }));
+    const activities =
+      queueActivities.length > 0
+        ? queueActivities
+        : selectedActivityOption
+          ? [{ id: selectedActivityOption.id, title: selectedActivityOption.title, config: selectedActivityOption.config }]
+          : [];
+
     socket.timeout(5_000).emit(
       "teacher:create_lesson",
-      { title: buildLessonTitle(className, selectedActivityOption) },
-      (timeoutError: Error | null, response: ApiAck<{ snapshot: LessonSnapshot }>) => {
+      {
+        // 一节课有多个环节时，课程名不能用单个活动名
+        title: `${className.trim() || "本班"} · 智慧课堂`,
+        seats: seatNames.map((name) => name.trim()),
+        activities
+      },
+      (timeoutError: Error | null, response: ApiAck<{ snapshot: LessonSnapshot; teacherToken: string }>) => {
         if (timeoutError) {
           setError("生成课堂码超时，请检查 API / WebSocket 服务。");
           return;
@@ -267,11 +325,14 @@ export default function App() {
           return;
         }
         setSnapshot(response.snapshot);
+        setLessonToken(response.teacherToken);
         setView("wait");
         localStorage.setItem("smart-classroom:teacher:lessonId", response.snapshot.lesson.id);
+        localStorage.setItem("smart-classroom:teacher:token", response.teacherToken);
         localStorage.setItem("smart-classroom:teacher:name", teacherName);
         localStorage.setItem("smart-classroom:teacher:className", className);
         localStorage.setItem("smart-classroom:teacher:view", "wait");
+        saveSeatNames(seatNames);
       }
     );
   };
@@ -285,7 +346,7 @@ export default function App() {
       "teacher:start_activity",
       {
         lessonId: snapshot.lesson.id,
-        title: buildLessonTitle(className, selectedActivityOption),
+        token: lessonToken,
         activityConfig: selectedActivityOption?.config ?? DEFAULT_CLASSIFY_ACTIVITY
       },
       (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
@@ -309,7 +370,7 @@ export default function App() {
     localStorage.removeItem("smart-classroom:teacher:view");
     socketRef.current?.emit(
       "teacher:end_lesson",
-      { lessonId: snapshot.lesson.id },
+      { lessonId: snapshot.lesson.id, token: lessonToken },
       (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
         if (!response.ok) {
           setError(response.error);
@@ -319,6 +380,85 @@ export default function App() {
         setView("results");
       }
     );
+  };
+
+  /** 暂停/继续：老师讲规则时孩子的手拖不动 */
+  const togglePause = () => {
+    if (!snapshot) return;
+    const nextPaused = !snapshot.lesson.paused;
+    socketRef.current?.emit(
+      "teacher:pause",
+      { lessonId: snapshot.lesson.id, token: lessonToken, paused: nextPaused },
+      (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
+        if (!response.ok) {
+          setError(response.error);
+          return;
+        }
+        setSnapshot(response.snapshot);
+      }
+    );
+  };
+
+  /** 下一个环节：整班进入下一关，保留上一环节的事件用于回放 */
+  const nextActivity = () => {
+    if (!snapshot) return;
+    socketRef.current?.emit(
+      "teacher:next_activity",
+      { lessonId: snapshot.lesson.id, token: lessonToken },
+      (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
+        if (!response.ok) {
+          setError(response.error);
+          return;
+        }
+        setSnapshot(response.snapshot);
+        setError("");
+      }
+    );
+  };
+
+  /** 重做当前环节（整班），需要二次确认，避免误点毁掉进度 */
+  const resetAllStudents = () => {
+    if (!snapshot) return;
+    if (!window.confirm("确定让全班重新开始当前环节吗？孩子们的进度会被清空。")) {
+      return;
+    }
+    socketRef.current?.emit(
+      "teacher:reset_all",
+      { lessonId: snapshot.lesson.id, token: lessonToken },
+      (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
+        if (!response.ok) {
+          setError(response.error);
+          return;
+        }
+        setSnapshot(response.snapshot);
+      }
+    );
+  };
+
+  /** 释放座位：孩子换了平板 / 平板死机时用，释放后可以重新选这个座位 */
+  const releaseSeat = (studentId: string) => {
+    if (!snapshot) return;
+    if (!window.confirm("释放这个座位后，那台平板需要重新选择座位，确定吗？")) {
+      return;
+    }
+    socketRef.current?.emit(
+      "teacher:release_seat",
+      { lessonId: snapshot.lesson.id, token: lessonToken, seatId: studentId },
+      (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
+        if (!response.ok) {
+          setError(response.error);
+          return;
+        }
+        setSnapshot(response.snapshot);
+      }
+    );
+  };
+
+  /** 导出本次课堂结果 CSV（下课交园里用） */
+  const exportResults = () => {
+    if (!snapshot) return;
+    const url = `${API_URL}/lessons/${snapshot.lesson.id}/export.csv?token=${encodeURIComponent(lessonToken)}`;
+    window.open(url, "_blank");
   };
 
   const openStudent = (studentId: string) => {
@@ -432,6 +572,70 @@ export default function App() {
             selectedId={selectedActivityOption?.id ?? ""}
             onChange={setSelectedActivityId}
           />
+          <div className="queue-picker">
+            <p className="field-label">本节课环节（按勾选顺序，可多选）</p>
+            <div className="queue-list">
+              {availableActivityOptions.map((option) => {
+                const order = queueIds.indexOf(option.id);
+                const checked = order >= 0;
+                return (
+                  <label className={checked ? "queue-item queue-item--on" : "queue-item"} key={option.id}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setQueueIds((current) =>
+                          checked ? current.filter((id) => id !== option.id) : [...current, option.id]
+                        )
+                      }
+                    />
+                    <span className="queue-order">{checked ? order + 1 : ""}</span>
+                    <span className="queue-title">{option.title}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <p className="field-hint">上课时点「下一环节」就整班进入下一个活动；不勾选则只上上面选中的那一个。</p>
+          </div>
+
+          <details className="seat-editor">
+            <summary>本班座位名单（已填 {seatNames.filter((name) => name.trim()).length}/16）</summary>
+            <p className="field-hint">按 1–16 号座位填孩子姓名，学生端会显示真实姓名；留空显示「小朋友 N」。</p>
+            <div className="seat-grid">
+              {seatNames.map((name, index) => (
+                <label className="seat-field" key={index}>
+                  <span>{index + 1}</span>
+                  <input
+                    value={name}
+                    maxLength={12}
+                    placeholder={`小朋友 ${index + 1}`}
+                    onChange={(event) =>
+                      setSeatNames((current) =>
+                        current.map((value, position) => (position === index ? event.target.value : value))
+                      )
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="seat-bulk">
+              <textarea
+                rows={3}
+                placeholder={"批量粘贴：一行一个名字\n张小满\n李思远\n……"}
+                onChange={(event) => {
+                  const lines = event.target.value
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .slice(0, 16);
+                  setSeatNames(Array.from({ length: 16 }, (_, index) => lines[index] ?? ""));
+                }}
+              />
+              <button type="button" onClick={() => setSeatNames(Array.from({ length: 16 }, () => ""))}>
+                清空名单
+              </button>
+            </div>
+          </details>
           <div className="entry-actions">
             <button type="button" disabled={!connected} onClick={createLesson}>生成课堂码</button>
             <button type="button" onClick={() => setView("designer")}>备课设计</button>
@@ -441,7 +645,7 @@ export default function App() {
 
       {view === "wait" && snapshot ? (
         <section className="teacher-page">
-          <Header snapshot={snapshot} onEndLesson={endLesson} onBack={() => setView("create")} />
+          <Header snapshot={snapshot} onEndLesson={endLesson} onBack={() => setView("create")} onPause={togglePause} onNextActivity={nextActivity} onResetAll={resetAllStudents} />
           <div className="wait-layout">
             <div className="room-code-panel">
               <p>课堂码</p>
@@ -464,7 +668,7 @@ export default function App() {
 
       {view === "monitor" && snapshot ? (
         <section className="teacher-page">
-          <Header snapshot={snapshot} onEndLesson={endLesson} onBack={() => setView("wait")} />
+          <Header snapshot={snapshot} onEndLesson={endLesson} onBack={() => setView("wait")} onPause={togglePause} onNextActivity={nextActivity} onResetAll={resetAllStudents} />
           <StudentGrid snapshot={snapshot} onOpenStudent={openStudent} />
         </section>
       ) : null}
@@ -511,6 +715,9 @@ export default function App() {
                   }
                 }}
               />
+              <button type="button" className="action-quiet release-seat" onClick={() => releaseSeat(focusedStudent.student.id)}>
+                释放这个座位
+              </button>
             </aside>
           </div>
         </section>
@@ -521,7 +728,10 @@ export default function App() {
           <Header snapshot={snapshot} onEndLesson={endLesson} />
           <div className="results-head">
             <h1>课堂结果</h1>
-            <button type="button" onClick={() => setView("monitor")}>查看课堂画面</button>
+            <div className="results-actions">
+              <button type="button" className="action-primary" onClick={exportResults}>导出结果 CSV</button>
+              <button type="button" onClick={() => setView("monitor")}>查看课堂画面</button>
+            </div>
           </div>
           <div className="results-grid">
             {snapshot.students.map((student) => (
@@ -539,7 +749,25 @@ export default function App() {
   );
 }
 
-function Header({ snapshot, onEndLesson, onBack }: { snapshot: LessonSnapshot; onEndLesson: () => void; onBack?: () => void }) {
+function Header({
+  snapshot,
+  onEndLesson,
+  onBack,
+  onPause,
+  onNextActivity,
+  onResetAll
+}: {
+  snapshot: LessonSnapshot;
+  onEndLesson: () => void;
+  onBack?: () => void;
+  onPause?: () => void;
+  onNextActivity?: () => void;
+  onResetAll?: () => void;
+}) {
+  const index = (snapshot.lesson.activityIndex ?? 0) + 1;
+  const count = snapshot.lesson.activityCount ?? 1;
+  const hasNext = count > 1 && index < count;
+  const paused = Boolean(snapshot.lesson.paused);
   return (
     <header className="teacher-header">
       <div className="header-lead">
@@ -547,12 +775,29 @@ function Header({ snapshot, onEndLesson, onBack }: { snapshot: LessonSnapshot; o
           <button type="button" className="header-back" onClick={onBack} aria-label="返回上一步">← 返回</button>
         ) : null}
         <div>
-          <p className="eyebrow">课堂码 {snapshot.lesson.roomCode}</p>
+          <p className="eyebrow">
+            课堂码 {snapshot.lesson.roomCode}
+            {count > 1 ? ` · 第 ${index}/${count} 环节 · ${snapshot.activityConfig.title}` : ""}
+          </p>
           <h1>{snapshot.lesson.title}</h1>
         </div>
       </div>
       <div className="header-actions">
         <span className={`lesson-status lesson-status--${snapshot.lesson.status}`}>{statusLabel(snapshot.lesson.status)}</span>
+        {paused ? <span className="lesson-paused-badge">已暂停</span> : null}
+        {onPause ? (
+          <button type="button" className={paused ? "action-primary" : ""} onClick={onPause}>
+            {paused ? "继续上课" : "暂停"}
+          </button>
+        ) : null}
+        {onNextActivity && hasNext ? (
+          <button type="button" className="action-primary" onClick={onNextActivity}>
+            下一环节 →
+          </button>
+        ) : null}
+        {onResetAll ? (
+          <button type="button" className="action-quiet" onClick={onResetAll}>重做本环节</button>
+        ) : null}
         <button type="button" onClick={onEndLesson}>结束课堂</button>
       </div>
     </header>
@@ -570,13 +815,14 @@ function StudentGrid({
     <div className="student-grid">
       {snapshot.students.map((student) => (
         <button
-          className="student-tile"
+          className={student.needsHelp ? "student-tile student-tile--help" : "student-tile"}
           type="button"
           key={student.student.id}
           onClick={() => onOpenStudent(student.student.id)}
         >
           <div className="student-tile__top">
             <strong>{student.student.displayName}</strong>
+            {student.needsHelp ? <span className="help-dot">求助</span> : null}
             <span className={student.online ? "online-dot online-dot--on" : "online-dot"}>{student.online ? "在线" : "离线"}</span>
           </div>
           <StudentThumbnailGame

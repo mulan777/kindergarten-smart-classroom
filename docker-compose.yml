@@ -36,6 +36,9 @@ services:
       - redis
     ports:
       - "14000:4000"
+    # 课堂快照与操作事件落数据盘，容器重建/重启不丢课堂
+    volumes:
+      - ./apps/api-server/data:/app/apps/api-server/data
     restart: unless-stopped
 
   teacher-web:

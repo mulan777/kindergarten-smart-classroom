@@ -51,6 +51,22 @@ export interface Lesson {
   currentActivityId?: ActivityId;
   startedAt?: number;
   endedAt?: number;
+  /** 老师是否按下了"暂停" */
+  paused?: boolean;
+  /** 当前环节序号（从 0 开始）与环节总数，用于教师端/学生端显示"第 2/4 环节" */
+  activityIndex?: number;
+  activityCount?: number;
+  activityTitles?: string[];
+}
+
+/** 座位信息 —— 学生端加入课堂前先拉取，用于显示真实姓名并选择自己 */
+export interface SeatInfo {
+  seatId: StudentId;
+  displayName: string;
+  joined: boolean;
+  online: boolean;
+  /** 是否有孩子在求助 */
+  needsHelp?: boolean;
 }
 
 export interface GameTarget {
@@ -431,6 +447,8 @@ export interface StudentRealtimeView {
   state: StudentGameState | null;
   result: StudentActivityResult | null;
   lastEvent: OperationEvent | null;
+  /** 孩子点了"我需要帮助" */
+  needsHelp?: boolean;
 }
 
 export interface LessonSnapshot {

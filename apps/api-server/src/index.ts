@@ -4,8 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Server, type Socket } from "socket.io";
 import { replayEvents } from "@smart-classroom/game-engine";
-import { LessonStore } from "./lesson-store";
-import type { ActivityConfig, OperationEvent, StudentGameState } from "@smart-classroom/shared-types";
+import { LessonStore, type QueuedActivity } from "./lesson-store";
+import type { ActivityConfig, OperationEvent, SeatInfo, StudentGameState } from "@smart-classroom/shared-types";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,17 +49,16 @@ app.use((request, response, next) => {
 });
 
 app.get("/health", (_request, response) => {
-  response.json({ ok: true, service: "smart-classroom-api" });
+  response.json({ ok: true, service: "smart-classroom-api", uptime: process.uptime() });
 });
 
 app.get("/lessons/by-code/:roomCode", (request, response) => {
-  const runtime = store.findByRoomCode(request.params.roomCode);
-  if (!runtime) {
-    response.status(404).json({ ok: false, error: "课堂不存在" });
-    return;
+  try {
+    const { lesson, seats } = store.listSeats(request.params.roomCode);
+    response.json({ ok: true, lesson, seats });
+  } catch (error) {
+    response.status(404).json({ ok: false, error: getErrorMessage(error) });
   }
-
-  response.json({ ok: true, snapshot: store.snapshot(runtime.lesson.id) });
 });
 
 app.get("/lessons/:lessonId/replay/:studentId", (request, response) => {
@@ -73,73 +72,191 @@ app.get("/lessons/:lessonId/replay/:studentId", (request, response) => {
   }
 });
 
+/** 课堂结果导出 CSV（老师下课要给园里交数据），token 校验教师身份 */
+app.get("/lessons/:lessonId/export.csv", (request, response) => {
+  const token = String(request.query.token ?? "");
+  try {
+    const runtime = store.getRuntime(request.params.lessonId);
+    if (!runtime || runtime.teacherToken !== token) {
+      throw new Error("没有权限导出这堂课");
+    }
+    const snapshot = store.snapshot(request.params.lessonId);
+    const header = ["座位", "姓名", "正确数", "错误数", "总题数", "得分", "完成进度", "在线状态"];
+    const rows = snapshot.students.map((student, index) => [
+      String(index + 1),
+      student.student.displayName,
+      String(student.correctCount),
+      String(student.wrongCount),
+      String(student.state?.totalCount ?? 0),
+      String(student.result?.score ?? 0),
+      `${Math.round(student.progress * 100)}%`,
+      student.state ? (student.result ? "已完成" : student.online ? "进行中" : "离线") : "未开始"
+    ]);
+    const csv = [header, ...rows]
+      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
+      .join("\r\n");
+    const fileName = `课堂结果-${snapshot.lesson.roomCode}-${new Date().toISOString().slice(0, 10)}.csv`;
+    response.header("Content-Type", "text/csv; charset=utf-8");
+    response.header(
+      "Content-Disposition",
+      `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`
+    );
+    response.send(`\uFEFF${csv}`);
+  } catch (error) {
+    response.status(403).json({ ok: false, error: getErrorMessage(error) });
+  }
+});
+
 io.on("connection", (socket) => {
-  socket.on("teacher:create_lesson", (payload: { title?: string }, ack?: Ack) => {
-    try {
-      const snapshot = store.createLesson(payload?.title);
-      socket.data.role = "teacher";
-      socket.data.lessonId = snapshot.lesson.id;
-      socket.join(teacherRoom(snapshot.lesson.id));
-      ackOk(ack, { snapshot });
-      socket.emit("server:lesson_snapshot", snapshot);
-    } catch (error) {
-      ackError(socket, ack, error);
-    }
-  });
+  // -------------------------------------------------------------- 教师端
 
-  socket.on("teacher:join_lesson", (payload: { lessonId?: string; roomCode?: string }, ack?: Ack) => {
-    try {
-      const runtime = payload.lessonId
-        ? store.getRuntime(payload.lessonId)
-        : payload.roomCode
-          ? store.findByRoomCode(payload.roomCode)
-          : null;
-      if (!runtime) {
-        throw new Error("课堂不存在");
+  socket.on(
+    "teacher:create_lesson",
+    (
+      payload: { title?: string; seats?: string[]; activities?: QueuedActivity[] },
+      ack?: Ack
+    ) => {
+      try {
+        const { snapshot, teacherToken } = store.createLesson({
+          title: payload?.title,
+          seatNames: payload?.seats,
+          activities: payload?.activities
+        });
+        socket.data.role = "teacher";
+        socket.data.lessonId = snapshot.lesson.id;
+        socket.join(teacherRoom(snapshot.lesson.id));
+        ackOk(ack, { snapshot, teacherToken });
+        socket.emit("server:lesson_snapshot", snapshot);
+      } catch (error) {
+        ackError(socket, ack, error);
       }
-
-      socket.data.role = "teacher";
-      socket.data.lessonId = runtime.lesson.id;
-      socket.join(teacherRoom(runtime.lesson.id));
-      const snapshot = store.snapshot(runtime.lesson.id);
-      ackOk(ack, { snapshot });
-      socket.emit("server:lesson_snapshot", snapshot);
-    } catch (error) {
-      ackError(socket, ack, error);
     }
-  });
+  );
 
-  socket.on("teacher:start_activity", (payload: { lessonId: string; title?: string; activityConfig?: ActivityConfig }, ack?: Ack) => {
-    try {
-      const snapshot = store.startActivity(payload.lessonId, payload.activityConfig, payload.title);
-      io.to(studentRoom(payload.lessonId)).emit("server:activity_start", {
-        lesson: snapshot.lesson,
-        activityConfig: snapshot.activityConfig
-      });
-      emitSnapshot(snapshot.lesson.id);
-      ackOk(ack, { snapshot });
-    } catch (error) {
-      ackError(socket, ack, error);
+  socket.on(
+    "teacher:join_lesson",
+    (payload: { lessonId?: string; roomCode?: string; token?: string }, ack?: Ack) => {
+      try {
+        const runtime = payload.lessonId
+          ? store.getRuntime(payload.lessonId)
+          : payload.roomCode
+            ? store.findByRoomCode(payload.roomCode)
+            : null;
+        if (!runtime) {
+          throw new Error("课堂不存在");
+        }
+        if (!payload.token || payload.token !== runtime.teacherToken) {
+          throw new Error("没有权限进入这堂课（请重新创建课堂）");
+        }
+
+        socket.data.role = "teacher";
+        socket.data.lessonId = runtime.lesson.id;
+        socket.join(teacherRoom(runtime.lesson.id));
+        const snapshot = store.snapshot(runtime.lesson.id);
+        ackOk(ack, { snapshot, teacherToken: runtime.teacherToken });
+        socket.emit("server:lesson_snapshot", snapshot);
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
     }
-  });
+  );
 
-  socket.on("teacher:reset_student", (payload: { lessonId: string; studentId: string }, ack?: Ack) => {
-    try {
-      const snapshot = store.resetStudent(payload.lessonId, payload.studentId);
-      io.to(studentRoom(payload.lessonId)).emit("server:activity_reset", {
-        studentId: payload.studentId,
-        snapshot
-      });
-      emitSnapshot(payload.lessonId);
-      ackOk(ack, { snapshot });
-    } catch (error) {
-      ackError(socket, ack, error);
+  socket.on(
+    "teacher:start_activity",
+    (
+      payload: { lessonId: string; token: string; title?: string; activityConfig?: ActivityConfig },
+      ack?: Ack
+    ) => {
+      try {
+        const snapshot = store.startActivity(
+          payload.lessonId,
+          payload.token,
+          payload.activityConfig,
+          payload.title
+        );
+        broadcastActivityStart(payload.lessonId);
+        ackOk(ack, { snapshot });
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
     }
-  });
+  );
 
-  socket.on("teacher:reset_all", (payload: { lessonId: string }, ack?: Ack) => {
+  socket.on(
+    "teacher:next_activity",
+    (payload: { lessonId: string; token: string }, ack?: Ack) => {
+      try {
+        const snapshot = store.nextActivity(payload.lessonId, payload.token);
+        broadcastActivityStart(payload.lessonId);
+        ackOk(ack, { snapshot });
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
+    }
+  );
+
+  socket.on(
+    "teacher:goto_activity",
+    (payload: { lessonId: string; token: string; index: number }, ack?: Ack) => {
+      try {
+        const snapshot = store.gotoActivity(payload.lessonId, payload.token, payload.index);
+        broadcastActivityStart(payload.lessonId);
+        ackOk(ack, { snapshot });
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
+    }
+  );
+
+  socket.on(
+    "teacher:pause",
+    (payload: { lessonId: string; token: string; paused: boolean }, ack?: Ack) => {
+      try {
+        const snapshot = store.setPaused(payload.lessonId, payload.token, Boolean(payload.paused));
+        io.to(studentRoom(payload.lessonId)).emit("server:lesson_paused", {
+          paused: Boolean(payload.paused)
+        });
+        emitSnapshot(payload.lessonId);
+        ackOk(ack, { snapshot });
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
+    }
+  );
+
+  socket.on(
+    "teacher:release_seat",
+    (payload: { lessonId: string; token: string; seatId: string }, ack?: Ack) => {
+      try {
+        const snapshot = store.releaseSeat(payload.lessonId, payload.seatId, payload.token);
+        emitSnapshot(payload.lessonId);
+        ackOk(ack, { snapshot });
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
+    }
+  );
+
+  socket.on(
+    "teacher:reset_student",
+    (payload: { lessonId: string; token: string; studentId: string }, ack?: Ack) => {
+      try {
+        const snapshot = store.resetStudent(payload.lessonId, payload.studentId, payload.token);
+        io.to(studentRoom(payload.lessonId)).emit("server:activity_reset", {
+          studentId: payload.studentId,
+          snapshot
+        });
+        emitSnapshot(payload.lessonId);
+        ackOk(ack, { snapshot });
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
+    }
+  );
+
+  socket.on("teacher:reset_all", (payload: { lessonId: string; token: string }, ack?: Ack) => {
     try {
-      const snapshot = store.resetAll(payload.lessonId);
+      const snapshot = store.resetAll(payload.lessonId, payload.token);
       io.to(studentRoom(payload.lessonId)).emit("server:activity_reset", { snapshot });
       emitSnapshot(payload.lessonId);
       ackOk(ack, { snapshot });
@@ -148,23 +265,40 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("teacher:end_lesson", (payload: { lessonId: string }, ack?: Ack) => {
+  socket.on("teacher:end_lesson", (payload: { lessonId: string; token: string }, ack?: Ack) => {
     try {
-      const snapshot = store.endLesson(payload.lessonId);
+      const snapshot = store.endLesson(payload.lessonId, payload.token);
       io.to(studentRoom(payload.lessonId)).emit("server:activity_end", snapshot);
       io.to(teacherRoom(payload.lessonId)).emit("server:lesson_summary", snapshot);
-      emitSnapshot(payload.lessonId);
       ackOk(ack, { snapshot });
     } catch (error) {
       ackError(socket, ack, error);
     }
   });
 
-  socket.on("teacher:request_student_snapshot", (payload: { lessonId: string; studentId: string }, ack?: Ack) => {
+  socket.on(
+    "teacher:request_student_snapshot",
+    (payload: { lessonId: string; token: string; studentId: string }, ack?: Ack) => {
+      try {
+        const runtime = store.getRuntime(payload.lessonId);
+        if (!runtime || runtime.teacherToken !== payload.token) {
+          throw new Error("没有权限查看这堂课");
+        }
+        const replay = store.replay(payload.lessonId, payload.studentId);
+        ackOk(ack, { replay });
+        socket.emit("server:student_snapshot", replay);
+      } catch (error) {
+        ackError(socket, ack, error);
+      }
+    }
+  );
+
+  // -------------------------------------------------------------- 学生端
+
+  socket.on("student:list_seats", (payload: { roomCode: string }, ack?: Ack) => {
     try {
-      const replay = store.replay(payload.lessonId, payload.studentId);
-      ackOk(ack, { replay });
-      socket.emit("server:student_snapshot", replay);
+      const { lesson, seats } = store.listSeats(String(payload?.roomCode ?? "").trim());
+      ackOk(ack, { lesson, seats });
     } catch (error) {
       ackError(socket, ack, error);
     }
@@ -175,16 +309,22 @@ io.on("connection", (socket) => {
     (
       payload: {
         roomCode: string;
-        studentId: string;
+        seatId?: string;
+        studentId?: string;
         displayName?: string;
         deviceId?: string;
+        seatToken?: string;
       },
       ack?: Ack
     ) => {
       try {
-        const { runtime, participant, snapshot } = store.joinStudent({
-          ...payload,
-          socketId: socket.id
+        const { runtime, participant, snapshot, seatToken } = store.joinStudent({
+          roomCode: String(payload?.roomCode ?? "").trim(),
+          seatId: String(payload?.seatId ?? payload?.studentId ?? ""),
+          socketId: socket.id,
+          deviceId: payload?.deviceId,
+          seatToken: payload?.seatToken,
+          displayName: payload?.displayName
         });
         socket.data.role = "student";
         socket.data.lessonId = runtime.lesson.id;
@@ -194,19 +334,21 @@ io.on("connection", (socket) => {
           lesson: runtime.lesson,
           activityConfig: runtime.activityConfig,
           student: participant.student,
-          state: participant.state
+          state: participant.state,
+          paused: Boolean(runtime.lesson.paused)
         });
         if (runtime.lesson.status === "running") {
           socket.emit("server:activity_start", {
             lesson: runtime.lesson,
             activityConfig: runtime.activityConfig,
-            state: participant.state
+            state: participant.state,
+            paused: Boolean(runtime.lesson.paused)
           });
         }
 
         io.to(teacherRoom(runtime.lesson.id)).emit("server:student_joined", store.snapshot(runtime.lesson.id));
         emitSnapshot(runtime.lesson.id);
-        ackOk(ack, { snapshot });
+        ackOk(ack, { snapshot, seatToken });
       } catch (error) {
         ackError(socket, ack, error);
       }
@@ -229,6 +371,21 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("student:help", (payload: { needsHelp?: boolean }, ack?: Ack) => {
+    try {
+      const lessonId = socket.data.lessonId as string | undefined;
+      const studentId = socket.data.studentId as string | undefined;
+      if (!lessonId || !studentId) {
+        throw new Error("学生尚未加入课堂");
+      }
+      const view = store.setHelp(lessonId, studentId, payload?.needsHelp !== false);
+      io.to(teacherRoom(lessonId)).emit("server:student_help", view);
+      ackOk(ack, { view });
+    } catch (error) {
+      ackError(socket, ack, error);
+    }
+  });
+
   socket.on("student:request_sync", (_payload: unknown, ack?: Ack) => {
     try {
       const lessonId = socket.data.lessonId as string | undefined;
@@ -246,36 +403,23 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("student:state_sync", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:drag_start", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:drag_move", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:drag_end", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:drop_result", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:route_step", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:route_undo", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:route_clear", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:route_check", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
-  socket.on("student:submit", async (event: OperationEvent, ack?: Ack) => {
-    await handleStudentEvent(socket, event, ack);
-  });
+  const studentEventNames: Array<OperationEvent["eventType"]> = [
+    "state_sync",
+    "drag_start",
+    "drag_move",
+    "drag_end",
+    "drop_result",
+    "route_step",
+    "route_undo",
+    "route_clear",
+    "route_check",
+    "submit"
+  ];
+  for (const eventName of studentEventNames) {
+    socket.on(`student:${eventName}`, async (event: OperationEvent, ack?: Ack) => {
+      await handleStudentEvent(socket, event, ack);
+    });
+  }
 
   socket.on("disconnect", () => {
     const changedLessonIds = store.markSocketOffline(socket.id);
@@ -294,9 +438,14 @@ setInterval(() => {
   }
 }, 5_000);
 
-httpServer.listen(port, () => {
-  console.log(`Smart classroom API listening on http://localhost:${port}`);
-});
+async function boot() {
+  await store.load();
+  httpServer.listen(port, () => {
+    console.log(`Smart classroom API listening on http://localhost:${port}`);
+  });
+}
+
+void boot();
 
 type Ack = (payload: unknown) => void;
 
@@ -313,13 +462,23 @@ async function handleStudentEvent(socket: Socket, event: OperationEvent, ack?: A
       lessonId,
       studentId
     } as OperationEvent;
-    const { view, event: savedEvent } = await store.applyStudentEvent(normalizedEvent);
+    const { view, event: savedEvent } = await store.applyStudentEvent(normalizedEvent, socket.id);
     io.to(teacherRoom(lessonId)).emit("server:student_event", savedEvent);
     io.to(teacherRoom(lessonId)).emit("server:student_state_update", view);
     ackOk(ack, { view });
   } catch (error) {
     ackError(socket, ack, error);
   }
+}
+
+function broadcastActivityStart(lessonId: string) {
+  const snapshot = store.snapshot(lessonId);
+  io.to(studentRoom(lessonId)).emit("server:activity_start", {
+    lesson: snapshot.lesson,
+    activityConfig: snapshot.activityConfig,
+    paused: Boolean(snapshot.lesson.paused)
+  });
+  emitSnapshot(lessonId);
 }
 
 function emitSnapshot(lessonId: string) {
@@ -372,3 +531,5 @@ function replayEventsToState(
 ): StudentGameState {
   return replayEvents(activityConfig, events, studentId);
 }
+
+export type { SeatInfo };
