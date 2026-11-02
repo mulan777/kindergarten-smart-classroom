@@ -13,3 +13,8 @@ apps/api-server/data/*.log
 .playwright-cli
 docker-compose.yml.orig
 .DS_Store
+
+# 本地改动备份（不入库）
+.bak-*/
+*.bak
+*.bak-*

@@ -6,15 +6,16 @@ services:
       POSTGRES_PASSWORD: classroom
       POSTGRES_DB: classroom
     ports:
-      - "15432:5432"
+      - "127.0.0.1:15432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     restart: unless-stopped
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "Hb_rd_7Qm3xZ9pT2vL"]
     ports:
-      - "16379:6379"
+      - "127.0.0.1:16379:6379"
     volumes:
       - redis-data:/data
     restart: unless-stopped
@@ -27,7 +28,7 @@ services:
       NODE_ENV: production
       PORT: 4000
       DATABASE_URL: postgresql://classroom:classroom@postgres:5432/classroom?schema=public
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:Hb_rd_7Qm3xZ9pT2vL@redis:6379
       # 允许 web 容器(同机) + 服务器外网IP 上的前端发起的请求
       CLIENT_ORIGIN: http://154.219.96.239:15173,http://154.219.96.239:15174,http://localhost:15173,http://localhost:15174,http://127.0.0.1:15173,http://127.0.0.1:15174
     depends_on:
