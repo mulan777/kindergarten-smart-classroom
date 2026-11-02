@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { Server, type Socket } from "socket.io";
 import { replayEvents } from "@smart-classroom/game-engine";
 import { LessonStore, type QueuedActivity } from "./lesson-store";
+import { findSessionTeacher, initSchema, saveLessonRecord } from "./db";
+import { createHttpApi } from "./http-api";
 import type { ActivityConfig, OperationEvent, SeatInfo, StudentGameState } from "@smart-classroom/shared-types";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,7 +41,8 @@ app.use((request, response, next) => {
   if (requestOrigin && isAllowedOrigin(requestOrigin)) {
     response.header("Access-Control-Allow-Origin", requestOrigin);
   }
-  response.header("Access-Control-Allow-Headers", "Content-Type");
+  // 浏览器端会带自定义的 X-Teacher-Token，必须在预检里放行，否则 history/activities 全变成 Failed to fetch
+  response.header("Access-Control-Allow-Headers", "Content-Type, X-Teacher-Token, Authorization");
   response.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   if (request.method === "OPTIONS") {
     response.sendStatus(204);
@@ -47,6 +50,8 @@ app.use((request, response, next) => {
   }
   next();
 });
+
+app.use(createHttpApi());
 
 app.get("/health", (_request, response) => {
   response.json({ ok: true, service: "smart-classroom-api", uptime: process.uptime() });
@@ -112,21 +117,35 @@ io.on("connection", (socket) => {
 
   socket.on(
     "teacher:create_lesson",
-    (
-      payload: { title?: string; seats?: string[]; activities?: QueuedActivity[] },
+    async (
+      payload: {
+        title?: string;
+        seats?: string[];
+        activities?: QueuedActivity[];
+        className?: string;
+        teacherToken?: string;
+      },
       ack?: Ack
     ) => {
       try {
+        // teacherToken 是老师账号的登录会话令牌，用来把课堂归属到人
+        const sessionTeacher = payload?.teacherToken
+          ? await findSessionTeacher(payload.teacherToken)
+          : null;
         const { snapshot, teacherToken } = store.createLesson({
           title: payload?.title,
           seatNames: payload?.seats,
-          activities: payload?.activities
+          activities: payload?.activities,
+          ownerId: sessionTeacher?.id,
+          ownerName: sessionTeacher?.name,
+          className: payload?.className
         });
         socket.data.role = "teacher";
         socket.data.lessonId = snapshot.lesson.id;
         socket.join(teacherRoom(snapshot.lesson.id));
         ackOk(ack, { snapshot, teacherToken });
         socket.emit("server:lesson_snapshot", snapshot);
+        void persistLesson(snapshot.lesson.id);
       } catch (error) {
         ackError(socket, ack, error);
       }
@@ -271,6 +290,7 @@ io.on("connection", (socket) => {
       io.to(studentRoom(payload.lessonId)).emit("server:activity_end", snapshot);
       io.to(teacherRoom(payload.lessonId)).emit("server:lesson_summary", snapshot);
       ackOk(ack, { snapshot });
+      void persistLesson(payload.lessonId);
     } catch (error) {
       ackError(socket, ack, error);
     }
@@ -413,6 +433,7 @@ io.on("connection", (socket) => {
     "route_undo",
     "route_clear",
     "route_check",
+    "sort_swap",
     "submit"
   ];
   for (const eventName of studentEventNames) {
@@ -439,6 +460,11 @@ setInterval(() => {
 }, 5_000);
 
 async function boot() {
+  try {
+    await initSchema();
+  } catch (error) {
+    console.error("[db] 建表失败（不影响内存课堂，但历史课堂会缺失）", error);
+  }
   await store.load();
   httpServer.listen(port, () => {
     console.log(`Smart classroom API listening on http://localhost:${port}`);
@@ -468,6 +494,31 @@ async function handleStudentEvent(socket: Socket, event: OperationEvent, ack?: A
     ackOk(ack, { view });
   } catch (error) {
     ackError(socket, ack, error);
+  }
+}
+
+/** 把课堂写进历史表：建课时先记一条，下课时补全成绩 */
+async function persistLesson(lessonId: string) {
+  try {
+    const summary = store.lessonSummary(lessonId);
+    await saveLessonRecord({
+      id: lessonId,
+      roomCode: summary.roomCode,
+      teacherId: summary.meta.ownerId ?? null,
+      teacherName: summary.meta.ownerName ?? null,
+      className: summary.meta.className ?? null,
+      title: summary.title,
+      status: summary.status,
+      activityTitles: summary.activityTitles,
+      seatCount: summary.seatCount,
+      onlineCount: summary.onlineCount,
+      avgScore: summary.avgScore,
+      summary: summary.summary,
+      startedAt: summary.startedAt,
+      endedAt: summary.endedAt
+    });
+  } catch (error) {
+    console.error("[history] 写入课堂记录失败", error);
   }
 }
 

@@ -276,9 +276,17 @@ export default function App() {
           }
           if (!response.ok) {
             setError(response.error);
-            setScreen("select");
             setSelectedStudent(null);
             studentRef.current = null;
+            if (String(response.error ?? "").includes("已经结束") || String(response.error ?? "").includes("无效")) {
+              // 这节课已经下课了：清掉本地记忆，别让孩子卡在旧课堂上
+              localStorage.removeItem("smart-classroom:student:room");
+              localStorage.removeItem("smart-classroom:student:seat");
+              setSeats([]);
+              setScreen("join");
+              return;
+            }
+            setScreen("select");
             return;
           }
           seatTokenRef.current = response.seatToken;

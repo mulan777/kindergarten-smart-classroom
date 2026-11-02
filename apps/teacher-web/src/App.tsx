@@ -22,7 +22,9 @@ import type {
 } from "@smart-classroom/shared-types";
 import {
   DEFAULT_CLASSIFY_ACTIVITY,
-  DEFAULT_SAFE_ROUTE_ACTIVITY
+  DEFAULT_SAFE_ROUTE_ACTIVITY,
+  DEFAULT_SEQUENCE_ACTIVITY,
+  DEFAULT_SORT_ACTIVITY
 } from "@smart-classroom/shared-types";
 
 const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
@@ -50,8 +52,34 @@ function saveSeatNames(names: string[]) {
   }
 }
 
-type ViewName = "login" | "create" | "designer" | "wait" | "monitor" | "zoom" | "results";
+type ViewName = "login" | "create" | "designer" | "wait" | "monitor" | "zoom" | "results" | "history";
 type ApiAck<T> = ({ ok: true } & T) | { ok: false; error: string };
+
+interface TeacherAccount {
+  id: string;
+  name: string;
+  school: string | null;
+  isAdmin: boolean;
+}
+
+interface HistoryItem {
+  id: string;
+  roomCode: string;
+  title: string;
+  className: string | null;
+  teacherName: string | null;
+  status: string;
+  activityTitles: string[];
+  seatCount: number;
+  onlineCount: number;
+  avgScore: number;
+  startedAt: string | null;
+  endedAt: string | null;
+}
+
+interface HistoryDetail extends HistoryItem {
+  summary: Array<Record<string, unknown>>;
+}
 
 interface ActivityOption {
   id: string;
@@ -85,6 +113,18 @@ export default function App() {
   const [seatNames, setSeatNames] = useState<string[]>(() => loadSeatNames());
   // 一节课的环节队列（按勾选顺序），空 = 只用上面选中的那一个
   const [queueIds, setQueueIds] = useState<string[]>([]);
+  // 教师账号会话（登录后才有，用于课堂归属与历史课堂）
+  const [sessionToken, setSessionToken] = useState<string>(() => localStorage.getItem("smart-classroom:teacher:session") ?? "");
+  const [teacher, setTeacher] = useState<TeacherAccount | null>(null);
+  const [loginPassword, setLoginPassword] = useState("");
+  const [adminPin, setAdminPin] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
+  // 服务端课件库
+  const [serverActivities, setServerActivities] = useState<DesignedActivity[]>([]);
+  // 历史课堂
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [historyDetail, setHistoryDetail] = useState<HistoryDetail | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   useEffect(() => {
     const socket = io(API_URL, {
@@ -181,6 +221,33 @@ export default function App() {
     return () => {
       socket.disconnect();
     };
+  }, []);
+
+  // 刷新页面后恢复教师登录态，并拉取服务端课件库
+  useEffect(() => {
+    if (!sessionToken) {
+      return;
+    }
+    void (async () => {
+      try {
+        const response = await fetch(`${API_URL}/auth/me`, {
+          headers: { "x-teacher-token": sessionToken }
+        });
+        const payload = (await response.json()) as { ok: boolean; teacher?: TeacherAccount };
+        if (payload.ok && payload.teacher) {
+          setTeacher(payload.teacher);
+          setTeacherName(payload.teacher.name);
+          void loadActivities(sessionToken);
+        } else {
+          setSessionToken("");
+          localStorage.removeItem("smart-classroom:teacher:session");
+        }
+      } catch {
+        // 网络不通就先保持原状，上课不受影响
+      }
+    })();
+    // 只在首次挂载时执行
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 浏览器历史集成：让物理后退键 / 手势能在各视图间导航，而不是直接离开网站。
@@ -312,7 +379,9 @@ export default function App() {
         // 一节课有多个环节时，课程名不能用单个活动名
         title: `${className.trim() || "本班"} · 智慧课堂`,
         seats: seatNames.map((name) => name.trim()),
-        activities
+        activities,
+        className: className.trim(),
+        teacherToken: sessionToken
       },
       (timeoutError: Error | null, response: ApiAck<{ snapshot: LessonSnapshot; teacherToken: string }>) => {
         if (timeoutError) {
@@ -346,8 +415,8 @@ export default function App() {
       "teacher:start_activity",
       {
         lessonId: snapshot.lesson.id,
-        token: lessonToken,
-        activityConfig: selectedActivityOption?.config ?? DEFAULT_CLASSIFY_ACTIVITY
+        token: lessonToken
+        // 不传 activityConfig：服务端用建课时排好的环节队列，避免课堂上播放的活动与队列不一致
       },
       (response: ApiAck<{ snapshot: LessonSnapshot }>) => {
         if (!response.ok) {
@@ -359,6 +428,219 @@ export default function App() {
         localStorage.setItem("smart-classroom:teacher:view", "monitor");
       }
     );
+  };
+
+  // ------------------------------------------------------------ 教师账号
+
+  const authHeaders = (): Record<string, string> =>
+    sessionToken ? { "x-teacher-token": sessionToken } : {};
+
+  const doLogin = async () => {
+    const name = teacherName.trim();
+    if (!name) {
+      setError("请填教师姓名");
+      return;
+    }
+    if (!loginPassword) {
+      setError("请填密码");
+      return;
+    }
+    setLoggingIn(true);
+    setError("");
+    try {
+      const response = await fetch(`${API_URL}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, password: loginPassword, adminPin: adminPin || undefined })
+      });
+      const payload = (await response.json()) as {
+        ok: boolean;
+        token?: string;
+        teacher?: TeacherAccount;
+        error?: string;
+      };
+      if (!payload.ok || !payload.token || !payload.teacher) {
+        setError(payload.error ?? "登录失败");
+        return;
+      }
+      setSessionToken(payload.token);
+      setTeacher(payload.teacher);
+      setTeacherName(payload.teacher.name);
+      localStorage.setItem("smart-classroom:teacher:session", payload.token);
+      localStorage.setItem("smart-classroom:teacher:name", payload.teacher.name);
+      setLoginPassword("");
+      setAdminPin("");
+      setView("create");
+      void loadActivities(payload.token);
+      void migrateLocalActivities(payload.token);
+    } catch (error) {
+      setError("连不上服务器：" + String(error));
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const doLogout = async () => {
+    try {
+      await fetch(`${API_URL}/auth/logout`, { method: "POST", headers: authHeaders() });
+    } catch {
+      // 忽略
+    }
+    setSessionToken("");
+    setTeacher(null);
+    localStorage.removeItem("smart-classroom:teacher:session");
+    setView("login");
+  };
+
+  // ------------------------------------------------------------ 课件库
+
+  const loadActivities = async (token = sessionToken) => {
+    if (!token) {
+      return;
+    }
+    try {
+      const response = await fetch(`${API_URL}/activities`, { headers: { "x-teacher-token": token } });
+      const payload = (await response.json()) as {
+        ok: boolean;
+        activities?: Array<{ payload?: unknown; activityConfig?: unknown; id: string }>;
+        error?: string;
+      };
+      if (!payload.ok) {
+        if (response.status === 401) {
+          setSessionToken("");
+          localStorage.removeItem("smart-classroom:teacher:session");
+        }
+        return;
+      }
+      const designed = (payload.activities ?? [])
+        .map((record) => record.payload as DesignedActivity | null | undefined)
+        .filter((activity): activity is DesignedActivity => Boolean(activity && activity.rule));
+      setServerActivities(designed);
+      setSavedPreparedActivities(designed);
+    } catch {
+      // 网络抖动时不打断上课
+    }
+  };
+
+  const saveActivityToServer = async (activity: DesignedActivity) => {
+    if (!sessionToken) {
+      setError("请先登录教师账号，课件才能保存到服务器");
+      return;
+    }
+    try {
+      const response = await fetch(`${API_URL}/activities`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({
+          id: activity.id,
+          title: activity.title,
+          description: activity.description,
+          logicType: activity.rule.logicType,
+          activityConfig: buildActivityConfigFromPreparedActivity(activity),
+          pages: activity.pages ?? null,
+          payload: activity
+        })
+      });
+      const payload = (await response.json()) as { ok: boolean; error?: string };
+      if (!payload.ok) {
+        setError(payload.error ?? "课件保存失败");
+        return;
+      }
+      setServerActivities((current) => [activity, ...current.filter((item) => item.id !== activity.id)]);
+      setSavedPreparedActivities((current) => [activity, ...current.filter((item) => item.id !== activity.id)]);
+    } catch (error) {
+      setError("课件保存失败：" + String(error));
+    }
+  };
+
+  /** 第一次登录时，把浏览器里攒的旧课件一次性搬到服务器 */
+  const migrateLocalActivities = async (token: string) => {
+    const local = loadPreparedActivities();
+    if (!local.length) {
+      return;
+    }
+    const uploaded = new Set(serverActivities.map((activity) => activity.id));
+    for (const activity of local) {
+      if (uploaded.has(activity.id)) {
+        continue;
+      }
+      try {
+        await fetch(`${API_URL}/activities`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-teacher-token": token },
+          body: JSON.stringify({
+            id: activity.id,
+            title: activity.title,
+            description: activity.description,
+            logicType: activity.rule.logicType,
+            activityConfig: buildActivityConfigFromPreparedActivity(activity),
+            pages: activity.pages ?? null,
+            payload: activity
+          })
+        });
+      } catch {
+        // 单个失败不影响其他
+      }
+    }
+    void loadActivities(token);
+  };
+
+  // ------------------------------------------------------------ 历史课堂
+
+  const loadHistory = async () => {
+    if (!sessionToken) {
+      setError("请先登录教师账号");
+      return;
+    }
+    setHistoryLoading(true);
+    try {
+      const response = await fetch(`${API_URL}/lessons/history?limit=50`, { headers: authHeaders() });
+      const payload = (await response.json()) as { ok: boolean; lessons?: HistoryItem[]; error?: string };
+      if (payload.ok && payload.lessons) {
+        setHistory(payload.lessons);
+      } else {
+        setError(payload.error ?? "读取历史课堂失败");
+      }
+    } catch (error) {
+      setError("读取历史课堂失败：" + String(error));
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const openHistory = async (lessonId: string) => {
+    try {
+      const response = await fetch(`${API_URL}/lessons/history/${lessonId}`, { headers: authHeaders() });
+      const payload = (await response.json()) as { ok: boolean; lesson?: HistoryDetail; error?: string };
+      if (payload.ok && payload.lesson) {
+        setHistoryDetail(payload.lesson);
+      } else {
+        setError(payload.error ?? "读取课堂详情失败");
+      }
+    } catch (error) {
+      setError("读取课堂详情失败：" + String(error));
+    }
+  };
+
+  const exportHistory = async (lessonId: string) => {
+    try {
+      const response = await fetch(`${API_URL}/lessons/history/${lessonId}/export.csv`, {
+        headers: authHeaders()
+      });
+      if (!response.ok) {
+        setError("导出失败（HTTP " + response.status + "）");
+        return;
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `课堂结果-${lessonId.slice(-6)}.csv`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setError("导出失败：" + String(error));
+    }
   };
 
   const endLesson = () => {
@@ -539,7 +821,13 @@ export default function App() {
       </div>
       {error ? <div className="toast">{error}</div> : null}
 
-      {view === "designer" ? <ActivityDesigner onBack={() => setView("create")} /> : null}
+      {view === "designer" ? (
+        <ActivityDesigner
+          onBack={() => setView("create")}
+          activities={serverActivities}
+          onSaved={(activity) => void saveActivityToServer(activity)}
+        />
+      ) : null}
 
       {view === "login" ? (
         <section className="entry-panel">
@@ -550,18 +838,59 @@ export default function App() {
           </div>
           <label>
             教师姓名
-            <input value={teacherName} onChange={(event) => setTeacherName(event.target.value)} />
+            <input
+              value={teacherName}
+              placeholder="例如 王老师"
+              onChange={(event) => setTeacherName(event.target.value)}
+            />
           </label>
-          <button type="button" onClick={() => setView("create")}>进入教师端</button>
+          <label>
+            密码
+            <input
+              type="password"
+              value={loginPassword}
+              placeholder="第一次使用请让管理员初始化"
+              onChange={(event) => setLoginPassword(event.target.value)}
+            />
+          </label>
+          <details className="admin-pin">
+            <summary>管理员初始化账号 / 重置密码</summary>
+            <label>
+              管理口令
+              <input
+                type="password"
+                value={adminPin}
+                placeholder="园所管理口令"
+                onChange={(event) => setAdminPin(event.target.value)}
+              />
+            </label>
+            <p className="field-hint">
+              第一次给某位老师开账号，或老师忘记密码时填这里；不填就是普通登录。
+            </p>
+          </details>
+          <div className="entry-actions">
+            <button type="button" disabled={loggingIn} onClick={() => void doLogin()}>
+              {loggingIn ? "登录中…" : "登录"}
+            </button>
+            {sessionToken ? (
+              <button type="button" onClick={() => setView("create")}>
+                直接进入{teacher?.name ? `（${teacher.name}）` : ""}
+              </button>
+            ) : null}
+          </div>
         </section>
       ) : null}
 
       {view === "create" ? (
         <section className="entry-panel">
           <div>
-            <p className="eyebrow">{teacherName}</p>
+            <p className="eyebrow">
+              {teacher?.name ?? teacherName}
+              {className.trim() ? ` · ${className.trim()}` : ""}
+              {teacher ? "" : "（未登录账号，课堂不会进入历史）"}
+            </p>
             <h1>创建课堂</h1>
-            <p className="entry-copy">第一版活动：水果蔬菜分类。</p>
+            <p className="entry-copy">把班级名单填好，选好今天的环节，就可以上课了。</p>
           </div>
           <label>
             班级
@@ -639,6 +968,19 @@ export default function App() {
           <div className="entry-actions">
             <button type="button" disabled={!connected} onClick={createLesson}>生成课堂码</button>
             <button type="button" onClick={() => setView("designer")}>备课设计</button>
+            <button
+              type="button"
+              onClick={() => {
+                void loadHistory();
+                setHistoryDetail(null);
+                setView("history");
+              }}
+            >
+              历史课堂
+            </button>
+            {sessionToken ? (
+              <button type="button" className="action-quiet" onClick={() => void doLogout()}>退出登录</button>
+            ) : null}
           </div>
         </section>
       ) : null}
@@ -723,6 +1065,94 @@ export default function App() {
         </section>
       ) : null}
 
+      {view === "history" ? (
+        <section className="teacher-page">
+          <header className="teacher-header">
+            <div className="header-lead">
+              <button type="button" className="header-back" onClick={() => setView("create")} aria-label="返回">
+                ← 返回
+              </button>
+              <div>
+                <p className="eyebrow">{teacher?.name ?? teacherName} 的课堂记录</p>
+                <h1>历史课堂</h1>
+              </div>
+            </div>
+            <div className="header-actions">
+              <button type="button" onClick={() => void loadHistory()}>刷新</button>
+            </div>
+          </header>
+
+          {historyLoading ? <p className="field-hint">正在读取…</p> : null}
+          {!historyLoading && history.length === 0 ? (
+            <p className="field-hint">还没有上过课。上完第一节课、点过「结束课堂」之后，这里就会出现记录。</p>
+          ) : null}
+
+          <div className="history-list">
+            {history.map((item) => (
+              <button
+                className={historyDetail?.id === item.id ? "history-row history-row--on" : "history-row"}
+                type="button"
+                key={item.id}
+                onClick={() => void openHistory(item.id)}
+              >
+                <div className="history-row__main">
+                  <strong>{item.title}</strong>
+                  <span>
+                    {item.className || "未填班级"}
+                    {item.activityTitles.length ? ` · ${item.activityTitles.join(" → ")}` : ""}
+                  </span>
+                </div>
+                <div className="history-row__meta">
+                  <span>{formatDateTime(item.endedAt ?? item.startedAt)}</span>
+                  <span>平均 {item.avgScore} 分</span>
+                  <span>
+                    到课 {item.onlineCount}/{item.seatCount}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {historyDetail ? (
+            <div className="history-detail">
+              <div className="results-head">
+                <h2>
+                  {historyDetail.title}
+                  {historyDetail.className ? ` · ${historyDetail.className}` : ""}
+                </h2>
+                <div className="results-actions">
+                  <button type="button" className="action-primary" onClick={() => void exportHistory(historyDetail.id)}>
+                    导出结果 CSV
+                  </button>
+                  <button type="button" onClick={() => setHistoryDetail(null)}>收起</button>
+                </div>
+              </div>
+              <div className="results-grid">
+                {historyDetail.summary.map((row, index) => (
+                  <div className="result-row" key={String(row.seatId ?? index)}>
+                    <strong>{String(row.displayName ?? "")}</strong>
+                    <span>
+                      正确 {String(row.correctCount ?? 0)}/{String(row.totalCount ?? 0)}
+                    </span>
+                    <span>错误 {String(row.wrongCount ?? 0)}</span>
+                    <span>{row.finished ? `${String(row.score ?? 0)} 分` : row.joined ? "未提交" : "未参加"}</span>
+                    {Array.isArray(row.details) && (row.details as Array<Record<string, unknown>>).some((detail) => detail.correct === false) ? (
+                      <span className="result-row__wrong">
+                        卡在：
+                        {(row.details as Array<Record<string, unknown>>)
+                          .filter((detail) => detail.correct === false)
+                          .map((detail) => String(detail.name ?? ""))
+                          .join("、")}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       {view === "results" && snapshot ? (
         <section className="teacher-page">
           <Header snapshot={snapshot} onEndLesson={endLesson} />
@@ -734,19 +1164,37 @@ export default function App() {
             </div>
           </div>
           <div className="results-grid">
-            {snapshot.students.map((student) => (
-              <div className="result-row" key={student.student.id}>
-                <strong>{student.student.displayName}</strong>
-                <span>正确 {student.correctCount}/{student.state?.totalCount ?? 0}</span>
-                <span>错误 {student.wrongCount}</span>
-                <span>{student.result ? `${student.result.score} 分` : "未提交"}</span>
-              </div>
-            ))}
+            {snapshot.students.map((student) => {
+              const wrongItems = (student.result?.details ?? []).filter((detail) => detail.correct === false);
+              return (
+                <div className="result-row" key={student.student.id}>
+                  <strong>{student.student.displayName}</strong>
+                  <span>正确 {student.correctCount}/{student.state?.totalCount ?? 0}</span>
+                  <span>错误 {student.wrongCount}</span>
+                  <span>{student.result ? `${student.result.score} 分` : "未提交"}</span>
+                  {wrongItems.length ? (
+                    <span className="result-row__wrong">卡在：{wrongItems.map((detail) => detail.name).join("、")}</span>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         </section>
       ) : null}
     </main>
   );
+}
+
+function formatDateTime(iso: string | null) {
+  if (!iso) {
+    return "—";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "—";
+  }
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function Header({
@@ -938,6 +1386,25 @@ function buildLessonTitle(className: string, activity: ActivityOption | null) {
 }
 
 function buildActivityConfigFromPreparedActivity(activity: DesignedActivity): ActivityConfig {
+  // 排序游戏：卡片文字顺序即正确顺序
+  if (activity.rule.logicType === "sort") {
+    const names = (activity.rule.sort?.cards ?? []).map((name) => name.trim()).filter(Boolean);
+    const cards = (names.length ? names : ["1", "2", "3", "4"]).map((name, index) => ({
+      id: `sort_${activity.id}_${index}`,
+      name
+    }));
+    return {
+      activityId: activity.id,
+      type: "sort",
+      title: activity.title || "排一排顺序",
+      description: activity.description,
+      prompt: activity.rule.sort?.prompt ?? "按顺序排好",
+      cards,
+      successFeedback: activity.successFeedback,
+      failureFeedback: activity.failureFeedback
+    } satisfies import("@smart-classroom/shared-types").SortActivityConfig;
+  }
+
   // 安全路线游戏：从设计器的 safeRoute 规则直接构建配置
   if (activity.rule.logicType === "safe_route") {
     const tasks = activity.rule.safeRoute?.tasks ?? DEFAULT_SAFE_ROUTE_ACTIVITY.tasks;
@@ -994,11 +1461,30 @@ function buildActivityOptions(savedActivities: DesignedActivity[]): ActivityOpti
       description: DEFAULT_CLASSIFY_ACTIVITY.description ?? "",
       config: DEFAULT_CLASSIFY_ACTIVITY,
       source: "builtin"
+    },
+    {
+      id: DEFAULT_SORT_ACTIVITY.activityId,
+      title: DEFAULT_SORT_ACTIVITY.title,
+      description: DEFAULT_SORT_ACTIVITY.description ?? "",
+      config: DEFAULT_SORT_ACTIVITY,
+      source: "builtin"
+    },
+    {
+      id: DEFAULT_SEQUENCE_ACTIVITY.activityId,
+      title: DEFAULT_SEQUENCE_ACTIVITY.title,
+      description: DEFAULT_SEQUENCE_ACTIVITY.description ?? "",
+      config: DEFAULT_SEQUENCE_ACTIVITY,
+      source: "builtin"
     }
   ];
 
   const preparedOptions = savedActivities
-    .filter((activity) => activity.rule.logicType === "classify" || activity.rule.logicType === "safe_route")
+    .filter(
+      (activity) =>
+        activity.rule.logicType === "classify" ||
+        activity.rule.logicType === "safe_route" ||
+        activity.rule.logicType === "sort"
+    )
     .map((activity) => ({
       id: activity.id,
       title: activity.title,

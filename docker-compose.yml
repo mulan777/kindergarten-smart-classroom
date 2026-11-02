@@ -29,6 +29,8 @@ services:
       PORT: 4000
       DATABASE_URL: postgresql://classroom:classroom@postgres:5432/classroom?schema=public
       REDIS_URL: redis://:Hb_rd_7Qm3xZ9pT2vL@redis:6379
+      # 管理员口令：第一次给老师开账号 / 老师忘记密码时用
+      HUABAN_ADMIN_PIN: "REDACTED_ADMIN_PIN"
       # 允许 web 容器(同机) + 服务器外网IP 上的前端发起的请求
       CLIENT_ORIGIN: http://154.219.96.239:15173,http://154.219.96.239:15174,http://localhost:15173,http://localhost:15174,http://127.0.0.1:15173,http://127.0.0.1:15174
     depends_on:

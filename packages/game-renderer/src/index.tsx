@@ -3,6 +3,7 @@ import type {
   ActivityConfig,
   ClassifyStudentGameState,
   SafeRouteStudentGameState,
+  SortStudentGameState,
   StudentGameState
 } from "@smart-classroom/shared-types";
 import {
@@ -22,11 +23,29 @@ import {
   SafeRouteTeacherReadonlyGame,
   type SafeRouteGameRendererProps
 } from "./SafeRouteGameRenderer";
+import {
+  SortGameRenderer,
+  SortStudentInteractiveGame,
+  SortStudentThumbnailGame,
+  SortStudentZoomGame,
+  SortTeacherReadonlyGame,
+  type SortGameRendererProps
+} from "./SortGame";
 
-export type { ClassifyGameRendererProps, RendererVariant, SafeRouteGameRendererProps };
+export type {
+  ClassifyGameRendererProps,
+  RendererVariant,
+  SafeRouteGameRendererProps,
+  SortGameRendererProps
+};
 export {
   ClassifyGameRenderer,
   SafeRouteGameRenderer,
+  SortGameRenderer,
+  SortStudentInteractiveGame,
+  SortStudentThumbnailGame,
+  SortStudentZoomGame,
+  SortTeacherReadonlyGame,
   SafeRouteStudentInteractiveGame,
   SafeRouteStudentThumbnailGame,
   SafeRouteStudentZoomGame,
@@ -45,6 +64,16 @@ export interface UniversalGameRendererProps {
 }
 
 export function StudentInteractiveGame(props: UniversalGameRendererProps) {
+  if (props.config.type === "sort") {
+    return (
+      <SortStudentInteractiveGame
+        {...props}
+        config={props.config}
+        state={(props.state as SortStudentGameState | null | undefined) ?? null}
+      />
+    );
+  }
+
   if (props.config.type === "safe_route") {
     return (
       <SafeRouteStudentInteractiveGame
@@ -65,6 +94,16 @@ export function StudentInteractiveGame(props: UniversalGameRendererProps) {
 }
 
 export function TeacherReadonlyGame(props: UniversalGameRendererProps) {
+  if (props.config.type === "sort") {
+    return (
+      <SortTeacherReadonlyGame
+        {...props}
+        config={props.config}
+        state={(props.state as SortStudentGameState | null | undefined) ?? null}
+      />
+    );
+  }
+
   if (props.config.type === "safe_route") {
     return (
       <SafeRouteTeacherReadonlyGame
@@ -85,6 +124,16 @@ export function TeacherReadonlyGame(props: UniversalGameRendererProps) {
 }
 
 export function StudentThumbnailGame(props: UniversalGameRendererProps) {
+  if (props.config.type === "sort") {
+    return (
+      <SortStudentThumbnailGame
+        {...props}
+        config={props.config}
+        state={(props.state as SortStudentGameState | null | undefined) ?? null}
+      />
+    );
+  }
+
   if (props.config.type === "safe_route") {
     return (
       <SafeRouteStudentThumbnailGame
@@ -105,6 +154,16 @@ export function StudentThumbnailGame(props: UniversalGameRendererProps) {
 }
 
 export function StudentZoomGame(props: UniversalGameRendererProps) {
+  if (props.config.type === "sort") {
+    return (
+      <SortStudentZoomGame
+        {...props}
+        config={props.config}
+        state={(props.state as SortStudentGameState | null | undefined) ?? null}
+      />
+    );
+  }
+
   if (props.config.type === "safe_route") {
     return (
       <SafeRouteStudentZoomGame

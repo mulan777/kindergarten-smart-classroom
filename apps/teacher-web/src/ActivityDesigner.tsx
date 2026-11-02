@@ -18,6 +18,7 @@ import {
   type FeedbackConfig,
   type FeedbackStyle,
   type SafeRouteRuleConfig,
+  type SortRuleConfig,
   type SafeRouteTask
 } from "@smart-classroom/shared-types";
 import { SafeRouteGameRenderer } from "@smart-classroom/game-renderer";
@@ -66,6 +67,10 @@ function clearDraft() {
 
 interface ActivityDesignerProps {
   onBack: () => void;
+  /** 服务端课件库（跨设备共享），为空时退回本地缓存 */
+  activities?: DesignedActivity[];
+  /** 点了"保存游戏"后回调，由外层提交到课件库 */
+  onSaved?: (activity: DesignedActivity) => void;
 }
 
 interface DragSession {
@@ -153,14 +158,16 @@ interface LayerPlaybackState {
 type AnimationBatch = DesignerAnimationStep[];
 type AnimationSegment = AnimationBatch[];
 
-export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
+export default function ActivityDesigner({ onBack, activities, onSaved }: ActivityDesignerProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragSession | null>(null);
   const animationTimersRef = useRef<number[]>([]);
   const timelineSegmentsRef = useRef<AnimationSegment[]>([]);
   const timelineRunTokenRef = useRef(0);
   const [activity, setActivity] = useState<DesignedActivity>(() => createActivity("classify"));
-  const [savedActivities, setSavedActivities] = useState<DesignedActivity[]>(() => loadSavedActivities());
+  const [savedActivities, setSavedActivities] = useState<DesignedActivity[]>(() =>
+    activities?.length ? activities : loadSavedActivities()
+  );
   const [pages, setPages] = useState<DesignedActivity[]>(() => [createActivity("classify")]);
   const [activePageIndex, setActivePageIndex] = useState(0);
   const [selectedLayerId, setSelectedLayerId] = useState<string>(activity.layers[0]?.id ?? "");
@@ -824,6 +831,13 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
     dragRef.current = null;
   };
 
+  // 课件库从服务端加载完成后同步进设计器列表
+  useEffect(() => {
+    if (activities?.length) {
+      setSavedActivities(activities);
+    }
+  }, [activities]);
+
   const saveActivity = () => {
     const now = Date.now();
     const nextActivity = {
@@ -839,6 +853,7 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
     setActivity(nextActivity);
     setSavedActivities(nextSaved);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSaved));
+    onSaved?.(nextActivity);
     // 已正式保存为课件，清掉临时草稿，避免下次进来又恢复旧草稿
     clearDraft();
   };
@@ -1879,7 +1894,11 @@ function LogicInspector({
         />
       ) : null}
 
-      {!["classify", "arithmetic_10", "safe_route"].includes(rule.logicType) ? (
+      {rule.logicType === "sort" ? (
+        <SortRuleEditor sortRule={rule.sort ?? defaultSortRule()} onChange={(next) => updateRule({ sort: next })} />
+      ) : null}
+
+      {!["classify", "arithmetic_10", "safe_route", "sort"].includes(rule.logicType) ? (
         <p className="logic-note">该逻辑已作为模板类型内置，下一步会接入具体评分器和学生端操作。</p>
       ) : null}
     </CollapsibleSection>
@@ -2065,6 +2084,65 @@ function ClassifyRuleEditor({
 
       {/* ===== 游戏预览 ===== */}
       {/* 预览已移至中间画布区域，此处仅保留配置参数 */}
+    </div>
+  );
+}
+
+function defaultSortRule(): SortRuleConfig {
+  return { prompt: "从小到大排一排", cards: ["1", "2", "3", "4"] };
+}
+
+function SortRuleEditor({
+  sortRule,
+  onChange
+}: {
+  sortRule: SortRuleConfig;
+  onChange: (next: SortRuleConfig) => void;
+}) {
+  const updateCard = (index: number, value: string) => {
+    const cards = sortRule.cards.slice();
+    cards[index] = value;
+    onChange({ ...sortRule, cards });
+  };
+
+  return (
+    <div className="sort-rule-editor">
+      <label>
+        题目提示
+        <input
+          value={sortRule.prompt ?? ""}
+          onChange={(event) => onChange({ ...sortRule, prompt: event.target.value })}
+        />
+      </label>
+      <p className="logic-note">
+        按<strong>正确顺序</strong>从上往下填，学生看到的是打乱后的卡片，自己点两张交换位置。
+      </p>
+      {sortRule.cards.map((card, index) => (
+        <div className="sort-card-row" key={index}>
+          <span className="sort-card-row__index">{index + 1}</span>
+          <input
+            value={card}
+            placeholder="卡片文字，例如 1"
+            onChange={(event) => updateCard(index, event.target.value)}
+          />
+          <button
+            type="button"
+            className="sort-card-row__remove"
+            onClick={() =>
+              onChange({ ...sortRule, cards: sortRule.cards.filter((_, position) => position !== index) })
+            }
+          >
+            删
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="sort-card-row__add"
+        onClick={() => onChange({ ...sortRule, cards: [...sortRule.cards, ""] })}
+      >
+        ＋ 加一张卡片
+      </button>
     </div>
   );
 }
@@ -2652,8 +2730,18 @@ function buildTemplatePages(logicType: ActivityType): DesignedActivity[] {
     return pages;
   }
 
+  if (logicType === "sort") {
+    const a = createActivity("sort");
+    const preview = (a.rule.sort?.cards ?? []).join(" → ");
+    a.canvas.backgroundColor = "#f8fafc";
+    a.layers = [
+      createTextLayer("标题", "排一排顺序", 0.5, 0.22, 0.6, 0.14, 44),
+      createTextLayer("正确顺序预览", preview, 0.5, 0.55, 0.78, 0.12, 30)
+    ];
+    return [a];
+  }
+
   if (logicType === "arithmetic_10") {
-    // 算术：保留原有的题目+答案示例层，加一页说明
     const a = createActivity("arithmetic_10");
     return [a];
   }
@@ -2709,7 +2797,8 @@ function createActivity(logicType: ActivityType): DesignedActivity {
       logicType,
       classify: logicType === "classify" ? defaultClassifyRule() : base.rule.classify,
       arithmetic10: logicType === "arithmetic_10" ? defaultArithmeticRule() : base.rule.arithmetic10,
-      safeRoute: logicType === "safe_route" ? defaultSafeRouteRule() : base.rule.safeRoute
+      safeRoute: logicType === "safe_route" ? defaultSafeRouteRule() : base.rule.safeRoute,
+      sort: logicType === "sort" ? defaultSortRule() : base.rule.sort
     },
     createdAt: now,
     updatedAt: now

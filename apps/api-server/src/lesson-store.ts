@@ -45,6 +45,10 @@ export interface CreateLessonInput {
   seatNames?: string[];
   /** 一节课的环节队列，缺省用水果蔬菜分类 */
   activities?: QueuedActivity[];
+  /** 归属：哪个老师、哪个班（用于历史课堂） */
+  ownerId?: string;
+  ownerName?: string;
+  className?: string;
 }
 
 interface ParticipantRuntime {
@@ -65,8 +69,15 @@ interface ParticipantRuntime {
   needsHelp: boolean;
 }
 
+interface LessonMeta {
+  ownerId?: string;
+  ownerName?: string;
+  className?: string;
+}
+
 interface LessonRuntime {
   lesson: Lesson;
+  meta: LessonMeta;
   teacherToken: string;
   seats: Student[];
   activities: QueuedActivity[];
@@ -77,6 +88,7 @@ interface LessonRuntime {
 
 interface PersistedLesson {
   lesson: Lesson;
+  meta?: LessonMeta;
   teacherToken: string;
   seats: Student[];
   activities: QueuedActivity[];
@@ -131,6 +143,7 @@ export class LessonStore {
         }
         this.lessons.set(item.lesson.id, {
           lesson: item.lesson,
+          meta: item.meta ?? {},
           teacherToken: item.teacherToken,
           seats: item.seats,
           activities: item.activities,
@@ -171,6 +184,11 @@ export class LessonStore {
 
     const runtime: LessonRuntime = {
       lesson,
+      meta: {
+        ownerId: input.ownerId,
+        ownerName: input.ownerName,
+        className: input.className
+      },
       teacherToken: newToken(),
       seats,
       activities,
@@ -417,6 +435,43 @@ export class LessonStore {
     return this.snapshot(lessonId);
   }
 
+  /** 课堂汇总：写历史课堂表用（座位数/在线数/平均分/每生成绩） */
+  lessonSummary(lessonId: LessonId) {
+    const runtime = this.requireRuntime(lessonId);
+    const participants = [...runtime.students.values()];
+    const finished = participants.filter((participant) => participant.result);
+    const avgScore = finished.length
+      ? Math.round(finished.reduce((sum, participant) => sum + (participant.result?.score ?? 0), 0) / finished.length)
+      : 0;
+
+    return {
+      meta: runtime.meta,
+      roomCode: runtime.lesson.roomCode,
+      title: runtime.lesson.title,
+      status: runtime.lesson.status,
+      activityTitles: runtime.activities.map((activity) => activity.title),
+      seatCount: runtime.seats.length,
+      onlineCount: participants.filter((participant) => participant.online).length,
+      avgScore,
+      startedAt: runtime.lesson.startedAt ?? null,
+      endedAt: runtime.lesson.endedAt ?? null,
+      summary: runtime.seats.map((seat) => {
+        const participant = runtime.students.get(seat.id);
+        return {
+          seatId: seat.id,
+          displayName: participant?.student.displayName ?? seat.displayName,
+          correctCount: participant?.state?.correctCount ?? 0,
+          wrongCount: participant?.state?.wrongCount ?? 0,
+          totalCount: participant?.state?.totalCount ?? 0,
+          score: participant?.result?.score ?? 0,
+          joined: Boolean(participant),
+          finished: Boolean(participant?.result),
+          details: participant?.result?.details ?? []
+        };
+      })
+    };
+  }
+
   endLesson(lessonId: LessonId, token: string) {
     const runtime = this.requireRuntime(lessonId);
     this.assertTeacher(runtime, token);
@@ -425,7 +480,7 @@ export class LessonStore {
 
     for (const participant of runtime.students.values()) {
       if (participant.state) {
-        const result = calculateResult(participant.state, runtime.lesson.id, endedAt);
+        const result = calculateResult(participant.state, runtime.lesson.id, endedAt, runtime.activityConfig);
         participant.result = result;
         participant.results[runtime.activityConfig.activityId] = result;
       }
@@ -483,7 +538,12 @@ export class LessonStore {
     participant.needsHelp = false;
 
     if (normalizedEvent.eventType === "submit") {
-      participant.result = calculateResult(participant.state, runtime.lesson.id, normalizedEvent.timestamp);
+      participant.result = calculateResult(
+        participant.state,
+        runtime.lesson.id,
+        normalizedEvent.timestamp,
+        runtime.activityConfig
+      );
       participant.results[runtime.activityConfig.activityId] = participant.result;
     }
 
@@ -570,7 +630,7 @@ export class LessonStore {
     const activityId = runtime.activityConfig.activityId;
     const events = participant.events.filter((event) => event.activityId === activityId);
     const replayedState = replayEvents(runtime.activityConfig, events, studentId);
-    const result = participant.result ?? calculateResult(replayedState, lessonId);
+    const result = participant.result ?? calculateResult(replayedState, lessonId, Date.now(), runtime.activityConfig);
     return {
       lesson: runtime.lesson,
       activityConfig: runtime.activityConfig,
@@ -645,6 +705,7 @@ export class LessonStore {
   private async writeState() {
     const lessons: PersistedLesson[] = [...this.lessons.values()].map((runtime) => ({
       lesson: runtime.lesson,
+      meta: runtime.meta,
       teacherToken: runtime.teacherToken,
       seats: runtime.seats,
       activities: runtime.activities,

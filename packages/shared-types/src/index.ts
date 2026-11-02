@@ -137,7 +137,23 @@ export interface SafeRouteActivityConfig extends ActivityFeedbackConfig {
   tasks: SafeRouteTask[];
 }
 
-export type ActivityConfig = ClassifyActivityConfig | SafeRouteActivityConfig;
+export interface SortCard {
+  id: ItemId;
+  name: string;
+  image?: string;
+}
+
+/** 排序游戏：cards 数组的顺序就是正确顺序，孩子把卡片排回去 */
+export interface SortActivityConfig extends ActivityFeedbackConfig {
+  activityId: ActivityId;
+  type: "sort";
+  title: string;
+  description?: string;
+  prompt?: string;
+  cards: SortCard[];
+}
+
+export type ActivityConfig = ClassifyActivityConfig | SafeRouteActivityConfig | SortActivityConfig;
 
 export type DesignerLayerKind = "background" | "image" | "text" | "shape" | "table" | "mindmap" | "feedback";
 export type DesignerShapeType = "rectangle" | "circle" | "triangle" | "line" | "arrow" | "star";
@@ -260,11 +276,18 @@ export interface SafeRouteRuleConfig {
   tasks: SafeRouteTask[];
 }
 
+export interface SortRuleConfig {
+  prompt?: string;
+  /** 卡片文字，顺序即正确顺序 */
+  cards: string[];
+}
+
 export interface DesignedActivityRuleConfig {
   logicType: DesignedActivityLogicType;
   classify?: ClassifyRuleConfig;
   arithmetic10?: Arithmetic10RuleConfig;
   safeRoute?: SafeRouteRuleConfig;
+  sort?: SortRuleConfig;
 }
 
 export interface DesignedActivity {
@@ -332,7 +355,16 @@ export interface SafeRouteStudentGameState extends BaseStudentGameState {
   tasks: Record<string, SafeRouteTaskState>;
 }
 
-export type StudentGameState = ClassifyStudentGameState | SafeRouteStudentGameState;
+export interface SortStudentGameState extends BaseStudentGameState {
+  type: "sort";
+  order: ItemId[];
+  submitted: boolean;
+}
+
+export type StudentGameState =
+  | ClassifyStudentGameState
+  | SafeRouteStudentGameState
+  | SortStudentGameState;
 
 export type OperationEventType =
   | "drag_start"
@@ -343,6 +375,7 @@ export type OperationEventType =
   | "route_undo"
   | "route_clear"
   | "route_check"
+  | "sort_swap"
   | "submit"
   | "state_sync";
 
@@ -412,6 +445,12 @@ export interface StateSyncEvent extends BaseOperationEvent {
   state: StudentGameState;
 }
 
+export interface SortSwapEvent extends BaseOperationEvent {
+  eventType: "sort_swap";
+  fromIndex: number;
+  toIndex: number;
+}
+
 export type OperationEvent =
   | DragStartEvent
   | DragMoveEvent
@@ -421,8 +460,17 @@ export type OperationEvent =
   | RouteUndoEvent
   | RouteClearEvent
   | RouteCheckEvent
+  | SortSwapEvent
   | SubmitEvent
   | StateSyncEvent;
+
+/** 逐题/逐关的对错，结果页可以告诉老师"错在哪一步" */
+export interface ActivityResultDetail {
+  id: string;
+  name: string;
+  correct: boolean | null;
+  note?: string;
+}
 
 export interface StudentActivityResult {
   lessonId: LessonId;
@@ -435,6 +483,7 @@ export interface StudentActivityResult {
   durationMs: number;
   score: number;
   resultJson: StudentGameState;
+  details?: ActivityResultDetail[];
 }
 
 export interface StudentRealtimeView {
@@ -528,6 +577,35 @@ export const DEFAULT_CLASSIFY_ACTIVITY: ClassifyActivityConfig = {
       initialXRatio: 0.83,
       initialYRatio: 0.2
     }
+  ]
+};
+
+export const DEFAULT_SORT_ACTIVITY: SortActivityConfig = {
+  activityId: "sort_numbers_001",
+  type: "sort",
+  title: "把数字排排队",
+  description: "把打乱的数字卡片按从小到大的顺序排好。",
+  prompt: "从小到大排一排",
+  cards: [
+    { id: "sort_n1", name: "1" },
+    { id: "sort_n2", name: "2" },
+    { id: "sort_n3", name: "3" },
+    { id: "sort_n4", name: "4" },
+    { id: "sort_n5", name: "5" }
+  ]
+};
+
+export const DEFAULT_SEQUENCE_ACTIVITY: SortActivityConfig = {
+  activityId: "sort_daily_001",
+  type: "sort",
+  title: "一天的顺序",
+  description: "把早上要做的事情按先后顺序排好。",
+  prompt: "先做什么，再做什么？",
+  cards: [
+    { id: "seq_wake", name: "起床" },
+    { id: "seq_brush", name: "刷牙" },
+    { id: "seq_breakfast", name: "吃早饭" },
+    { id: "seq_school", name: "去幼儿园" }
   ]
 };
 

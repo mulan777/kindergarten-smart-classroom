@@ -9,6 +9,8 @@ import type {
   SafeRouteActivityConfig,
   SafeRouteStudentGameState,
   SafeRouteTask,
+  SortActivityConfig,
+  SortStudentGameState,
   StudentActivityResult,
   StudentGameState,
   TargetId
@@ -48,6 +50,27 @@ export function createInitialState(
         ])
       )
     };
+  }
+
+  if (config.type === "sort") {
+    return {
+      type: "sort",
+      studentId,
+      activityId: config.activityId,
+      startedAt: now,
+      finishedAt: null,
+      wrongCount: 0,
+      correctCount: 0,
+      totalCount: config.cards.length,
+      lastSeq: 0,
+      lastActiveAt: now,
+      // 同一台平板每次进来顺序一致（按学号做种子），避免刷新后重新洗牌
+      order: shuffleWithSeed(
+        config.cards.map((card) => card.id),
+        `${studentId}:${config.activityId}`
+      ),
+      submitted: false
+    } satisfies SortStudentGameState;
   }
 
   const items = Object.fromEntries(
@@ -103,7 +126,8 @@ export function calculateProgress(state: StudentGameState): number {
 export function calculateResult(
   state: StudentGameState,
   lessonId: string,
-  now = Date.now()
+  now = Date.now(),
+  config?: ActivityConfig
 ): StudentActivityResult {
   const finishedAt = state.finishedAt ?? now;
   const score = state.totalCount === 0 ? 0 : Math.round((state.correctCount / state.totalCount) * 100);
@@ -118,8 +142,57 @@ export function calculateResult(
     totalCount: state.totalCount,
     durationMs: Math.max(0, finishedAt - state.startedAt),
     score,
-    resultJson: state
+    resultJson: state,
+    details: buildResultDetails(state, config)
   };
+}
+
+/** 逐题明细：分类看每个道具放对没，安全路线看每个关卡过没过 */
+export function buildResultDetails(
+  state: StudentGameState,
+  config?: ActivityConfig
+): Array<{ id: string; name: string; correct: boolean | null; note?: string }> {
+  if (state.type === "classify") {
+    const items = config && config.type === "classify" ? config.items : [];
+    return Object.values(state.items).map((itemState) => {
+      const item = items.find((candidate) => candidate.id === itemState.itemId);
+      return {
+        id: itemState.itemId,
+        name: item?.name ?? itemState.itemId,
+        correct: itemState.correct ?? null,
+        note: itemState.targetId ? undefined : "还没放"
+      };
+    });
+  }
+
+  if (state.type === "sort") {
+    const cards = config && config.type === "sort" ? config.cards : [];
+    const correctOrder = cards.map((card) => card.id);
+    return state.order.map((cardId, index) => {
+      const card = cards.find((candidate) => candidate.id === cardId);
+      return {
+        id: cardId,
+        name: card?.name ?? cardId,
+        correct: correctOrder[index] === cardId,
+        note: `第 ${index + 1} 位`
+      };
+    });
+  }
+
+  if (state.type === "safe_route") {
+    const tasks = config && config.type === "safe_route" ? config.tasks : [];
+    return Object.values(state.tasks).map((taskState, index) => {
+      const task = tasks.find((candidate) => candidate.id === taskState.taskId);
+      return {
+        id: taskState.taskId,
+        name: task?.sceneTitle ?? `第 ${index + 1} 关`,
+        correct: taskState.isCorrect,
+        note: taskState.isSolved ? "已走通" : "没走通"
+      };
+    });
+  }
+
+  return [];
 }
 
 export function applyOperationEvent(
@@ -138,6 +211,10 @@ export function applyOperationEvent(
       lastEventType: event.eventType,
       lastSeq: Math.max(currentState.lastSeq, event.seq)
     };
+  }
+
+  if (currentState.type === "sort") {
+    return applySortEvent(currentState, event, config);
   }
 
   if (currentState.type === "safe_route") {
@@ -477,4 +554,70 @@ function findNextUnsolvedTaskIndex(
 
   const nextIndex = config.tasks.findIndex((task) => !state.tasks[task.id]?.isSolved);
   return nextIndex >= 0 ? nextIndex : config.tasks.length - 1;
+}
+
+/** 排序游戏：交换两张卡片 / 提交判卷 */
+function applySortEvent(
+  state: SortStudentGameState,
+  event: OperationEvent,
+  config?: ActivityConfig
+): StudentGameState {
+  const base = {
+    lastSeq: Math.max(state.lastSeq, event.seq),
+    lastActiveAt: event.timestamp,
+    lastEventType: event.eventType
+  };
+
+  if (event.eventType === "sort_swap") {
+    const { fromIndex, toIndex } = event;
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= state.order.length ||
+      toIndex >= state.order.length
+    ) {
+      return { ...state, ...base };
+    }
+    const order = state.order.slice();
+    [order[fromIndex], order[toIndex]] = [order[toIndex], order[fromIndex]];
+    return { ...state, ...base, order, submitted: false };
+  }
+
+  if (event.eventType === "submit") {
+    const cards = config && config.type === "sort" ? config.cards : [];
+    const correctOrder = cards.map((card) => card.id);
+    const correctCount = state.order.filter((cardId, index) => correctOrder[index] === cardId).length;
+    return {
+      ...state,
+      ...base,
+      submitted: true,
+      correctCount,
+      wrongCount: Math.max(0, state.order.length - correctCount),
+      finishedAt: event.timestamp
+    };
+  }
+
+  return { ...state, ...base };
+}
+
+/** 确定性洗牌：同一学生、同一活动每次得到同一个初始顺序（回放与重连才对得上） */
+function shuffleWithSeed(ids: string[], seed: string): string[] {
+  let hash = 2166136261;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  const result = ids.slice();
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    hash = (Math.imul(hash, 1664525) + 1013904223) >>> 0;
+    const swapIndex = hash % (index + 1);
+    [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
+  }
+
+  if (result.length > 1 && result.every((id, index) => id === ids[index])) {
+    [result[0], result[1]] = [result[1], result[0]];
+  }
+  return result;
 }

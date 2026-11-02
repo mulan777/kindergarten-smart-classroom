@@ -17,10 +17,12 @@
     "@smart-classroom/game-engine": "file:../../packages/game-engine",
     "@smart-classroom/shared-types": "file:../../packages/shared-types",
     "express": "^4.21.2",
+    "pg": "^8.23.1",
     "socket.io": "^4.8.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
+    "@types/pg": "^8.23.1",
     "prisma": "^6.4.1",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"
