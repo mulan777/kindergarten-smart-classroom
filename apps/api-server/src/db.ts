@@ -16,10 +16,16 @@ create table if not exists hb_teachers (
   name_key text not null unique,
   password_hash text not null,
   school text,
+  class_name text,
+  seat_names jsonb,
   is_admin boolean not null default false,
   created_at timestamptz not null default now(),
   last_login_at timestamptz
 );
+
+-- 老库升级：给已有表补列（独立使用只需要一个班，配置存在老师身上）
+alter table hb_teachers add column if not exists class_name text;
+alter table hb_teachers add column if not exists seat_names jsonb;
 
 create table if not exists hb_sessions (
   token text primary key,
@@ -97,6 +103,10 @@ export interface Teacher {
   id: string;
   name: string;
   school: string | null;
+  /** 我带的那个班（独立使用只要一个班） */
+  className: string | null;
+  /** 这个班固定的 16 个座位名单 */
+  seatNames: string[];
   isAdmin: boolean;
   createdAt: string;
   lastLoginAt: string | null;
@@ -106,16 +116,20 @@ interface TeacherRow {
   id: string;
   name: string;
   school: string | null;
+  class_name: string | null;
+  seat_names: string[] | null;
   is_admin: boolean;
   created_at: Date;
   last_login_at: Date | null;
 }
 
-function toTeacher(row: TeacherRow): Teacher {
+export function toTeacher(row: TeacherRow): Teacher {
   return {
     id: row.id,
     name: row.name,
     school: row.school,
+    className: row.class_name,
+    seatNames: Array.isArray(row.seat_names) ? row.seat_names : [],
     isAdmin: row.is_admin,
     createdAt: row.created_at.toISOString(),
     lastLoginAt: row.last_login_at ? row.last_login_at.toISOString() : null
@@ -124,7 +138,7 @@ function toTeacher(row: TeacherRow): Teacher {
 
 export async function findTeacherByKey(key: string) {
   const result = await pool.query<TeacherRow & { password_hash: string }>(
-    "select id, name, school, is_admin, created_at, last_login_at, password_hash from hb_teachers where name_key = $1",
+    "select id, name, school, class_name, seat_names, is_admin, created_at, last_login_at, password_hash from hb_teachers where name_key = $1",
     [key]
   );
   return result.rows[0] ?? null;
@@ -145,7 +159,7 @@ export async function createTeacher({
   const result = await pool.query<TeacherRow>(
     `insert into hb_teachers (id, name, name_key, password_hash, school, is_admin)
      values ($1, $2, $3, $4, $5, $6)
-     returning id, name, school, is_admin, created_at, last_login_at`,
+     returning id, name, school, class_name, seat_names, is_admin, created_at, last_login_at`,
     [id, name.trim(), nameKey(name), hashPassword(password), school ?? null, Boolean(isAdmin)]
   );
   return toTeacher(result.rows[0]);
@@ -153,6 +167,30 @@ export async function createTeacher({
 
 export async function resetTeacherPassword(id: string, password: string) {
   await pool.query("update hb_teachers set password_hash = $2 where id = $1", [id, hashPassword(password)]);
+}
+
+/** 保存我带的班 + 座位名单（独立使用，一个人一个班） */
+export async function updateTeacherProfile(
+  id: string,
+  {
+    className,
+    seatNames,
+    school
+  }: { className?: string | null; seatNames?: string[] | null; school?: string | null }
+) {
+  await pool.query(
+    `update hb_teachers set
+       class_name = coalesce($2, class_name),
+       seat_names = coalesce($3::jsonb, seat_names),
+       school = coalesce($4, school)
+     where id = $1`,
+    [
+      id,
+      className ?? null,
+      seatNames ? JSON.stringify(seatNames) : null,
+      school ?? null
+    ]
+  );
 }
 
 export async function touchLogin(id: string) {
@@ -173,7 +211,7 @@ export async function findSessionTeacher(token: string) {
     return null;
   }
   const result = await pool.query<TeacherRow>(
-    `select t.id, t.name, t.school, t.is_admin, t.created_at, t.last_login_at
+    `select t.id, t.name, t.school, t.class_name, t.seat_names, t.is_admin, t.created_at, t.last_login_at
      from hb_sessions s join hb_teachers t on t.id = s.teacher_id
      where s.token = $1 and s.expires_at > now()`,
     [token]

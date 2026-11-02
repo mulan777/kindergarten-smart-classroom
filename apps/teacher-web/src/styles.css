@@ -1935,3 +1935,22 @@ select {
   border-style: dashed;
   color: #18a058;
 }
+
+
+/* 名单保存按钮组 */
+.seat-bulk__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.seat-bulk__actions .action-primary {
+  background: #18a058;
+  color: #fff;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}

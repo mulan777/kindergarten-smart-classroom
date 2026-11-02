@@ -59,6 +59,8 @@ interface TeacherAccount {
   id: string;
   name: string;
   school: string | null;
+  className: string | null;
+  seatNames: string[];
   isAdmin: boolean;
 }
 
@@ -237,7 +239,13 @@ export default function App() {
         if (payload.ok && payload.teacher) {
           setTeacher(payload.teacher);
           setTeacherName(payload.teacher.name);
+          if (payload.teacher.className) setClassName(payload.teacher.className);
+          if (payload.teacher.seatNames?.length) setSeatNames(payload.teacher.seatNames);
           void loadActivities(sessionToken);
+          // 独立使用：这台设备登录过就直接进建课页；正在上课的话不打断
+          if (!localStorage.getItem("smart-classroom:teacher:lessonId")) {
+            setView((current) => (current === "login" ? "create" : current));
+          }
         } else {
           setSessionToken("");
           localStorage.removeItem("smart-classroom:teacher:session");
@@ -466,6 +474,8 @@ export default function App() {
       setSessionToken(payload.token);
       setTeacher(payload.teacher);
       setTeacherName(payload.teacher.name);
+      if (payload.teacher.className) setClassName(payload.teacher.className);
+      if (payload.teacher.seatNames?.length) setSeatNames(payload.teacher.seatNames);
       localStorage.setItem("smart-classroom:teacher:session", payload.token);
       localStorage.setItem("smart-classroom:teacher:name", payload.teacher.name);
       setLoginPassword("");
@@ -493,6 +503,34 @@ export default function App() {
   };
 
   // ------------------------------------------------------------ 课件库
+
+  /** 把"我的班"和名单存到服务器：以后换设备、清缓存都不用再填 */
+  const saveProfile = async () => {
+    if (!sessionToken) {
+      setError("请先登录教师账号");
+      return;
+    }
+    try {
+      const response = await fetch(`${API_URL}/auth/profile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({
+          className: className.trim(),
+          seatNames: seatNames.map((name) => name.trim())
+        })
+      });
+      const payload = (await response.json()) as { ok: boolean; teacher?: TeacherAccount; error?: string };
+      if (!payload.ok || !payload.teacher) {
+        setError(payload.error ?? "保存名单失败");
+        return;
+      }
+      setTeacher(payload.teacher);
+      saveSeatNames(seatNames);
+      setError("");
+    } catch (error) {
+      setError("保存名单失败：" + String(error));
+    }
+  };
 
   const loadActivities = async (token = sessionToken) => {
     if (!token) {
@@ -887,7 +925,6 @@ export default function App() {
             <p className="eyebrow">
               {teacher?.name ?? teacherName}
               {className.trim() ? ` · ${className.trim()}` : ""}
-              {teacher ? "" : "（未登录账号，课堂不会进入历史）"}
             </p>
             <h1>创建课堂</h1>
             <p className="entry-copy">把班级名单填好，选好今天的环节，就可以上课了。</p>
@@ -928,8 +965,13 @@ export default function App() {
           </div>
 
           <details className="seat-editor">
-            <summary>本班座位名单（已填 {seatNames.filter((name) => name.trim()).length}/16）</summary>
-            <p className="field-hint">按 1–16 号座位填孩子姓名，学生端会显示真实姓名；留空显示「小朋友 N」。</p>
+            <summary>
+              我们班的座位名单（已填 {seatNames.filter((name) => name.trim()).length}/16）
+              {teacher?.seatNames?.filter(Boolean).length ? " · 已保存到账号" : ""}
+            </summary>
+            <p className="field-hint">
+              填一次就行，存到账号里，以后换设备也不用重填；留空的位置学生端显示「小朋友 N」。
+            </p>
             <div className="seat-grid">
               {seatNames.map((name, index) => (
                 <label className="seat-field" key={index}>
@@ -960,9 +1002,14 @@ export default function App() {
                   setSeatNames(Array.from({ length: 16 }, (_, index) => lines[index] ?? ""));
                 }}
               />
-              <button type="button" onClick={() => setSeatNames(Array.from({ length: 16 }, () => ""))}>
-                清空名单
-              </button>
+              <div className="seat-bulk__actions">
+                <button type="button" className="action-primary" onClick={() => void saveProfile()}>
+                  保存到我的班
+                </button>
+                <button type="button" onClick={() => setSeatNames(Array.from({ length: 16 }, () => ""))}>
+                  清空名单
+                </button>
+              </div>
             </div>
           </details>
           <div className="entry-actions">

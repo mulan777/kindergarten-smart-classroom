@@ -12,7 +12,9 @@ import {
   listLessons,
   nameKey,
   resetTeacherPassword,
+  toTeacher,
   touchLogin,
+  updateTeacherProfile,
   verifyPassword,
   type Teacher
 } from "./db";
@@ -88,21 +90,26 @@ export function createHttpApi() {
 
       const token = await createSession(existing.id);
       await touchLogin(existing.id);
-      response.json({
-        ok: true,
-        token,
-        teacher: {
-          id: existing.id,
-          name: existing.name,
-          school: existing.school,
-          isAdmin: existing.is_admin,
-          createdAt: existing.created_at.toISOString(),
-          lastLoginAt: existing.last_login_at ? existing.last_login_at.toISOString() : null
-        }
-      });
+      // 用统一的 toTeacher 输出，别再手写一遍字段（会漏掉班级/名单）
+      response.json({ ok: true, token, teacher: toTeacher(existing) });
     } catch (error) {
       response.status(500).json({ ok: false, error: "登录失败：" + String(error) });
     }
+  });
+
+  /** 保存"我的班"：独立使用只需要一个班 + 一份固定名单，之后每次上课不用再填 */
+  router.post("/auth/profile", async (request, response) => {
+    const teacher = await requireTeacher(request, response);
+    if (!teacher) {
+      return;
+    }
+    const className = request.body?.className === undefined ? undefined : String(request.body.className).slice(0, 20);
+    const seatNames = Array.isArray(request.body?.seatNames)
+      ? request.body.seatNames.slice(0, 16).map((name: unknown) => String(name ?? "").slice(0, 20))
+      : undefined;
+    await updateTeacherProfile(teacher.id, { className, seatNames });
+    const updated = await findSessionTeacher(readToken(request));
+    response.json({ ok: true, teacher: updated });
   });
 
   router.get("/auth/me", async (request, response) => {
