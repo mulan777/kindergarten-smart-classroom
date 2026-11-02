@@ -62,6 +62,7 @@ export function ClassifyGameRenderer({
   const pendingLocalDragPointRef = useRef<RatioPoint | null>(null);
   const [draggingItemId, setDraggingItemId] = useState<ItemId | null>(null);
   const [localDragPoint, setLocalDragPoint] = useState<RatioPoint | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: "success" | "failure"; message: string } | null>(null);
   const effectiveState = (state ?? createInitialState(config, studentId)) as ClassifyStudentGameState;
   const shouldSmooth = !interactive && variant !== "thumbnail";
   const smoothPositions = useSmoothItemPositions(config, effectiveState, shouldSmooth);
@@ -173,13 +174,19 @@ export function ClassifyGameRenderer({
 
     if (target) {
       const item = config.items.find((candidate) => candidate.id === itemId);
+      const correct = item?.correctTargetId === target.id;
+      if (correct) {
+        setFeedback({ kind: "success", message: config.successFeedback?.message || "真棒，放对了！" });
+      } else {
+        setFeedback({ kind: "failure", message: config.failureFeedback?.message || "再想一想，试试看别的分类。" });
+      }
       emit({
         ...buildBase(),
         timestamp: timestamp + 1,
         eventType: "drop_result",
         itemId,
         targetId: target.id,
-        correct: item?.correctTargetId === target.id
+        correct
       });
     }
   };
@@ -199,7 +206,18 @@ export function ClassifyGameRenderer({
           setLocalDragPoint(null);
         }}
       >
-        <rect className="sc-renderer__stage" x="0" y="0" width={VIEWBOX_WIDTH} height={VIEWBOX_HEIGHT} />
+        {/* 背景：有自定义图片则铺满，否则用默认填充矩形 */}
+        {(config as any).backgroundImageSrc ? (
+          <image
+            href={(config as any).backgroundImageSrc}
+            x="0" y="0"
+            width={VIEWBOX_WIDTH}
+            height={VIEWBOX_HEIGHT}
+            preserveAspectRatio="xMidYMid slice"
+          />
+        ) : (
+          <rect className="sc-renderer__stage" x="0" y="0" width={VIEWBOX_WIDTH} height={VIEWBOX_HEIGHT} />
+        )}
         <g className="sc-renderer__title">
           <text x="48" y="62">{config.title}</text>
           {!isThumbnail && studentName ? <text className="sc-renderer__student" x="48" y="102">{studentName}</text> : null}
@@ -254,13 +272,22 @@ export function ClassifyGameRenderer({
                 transform={`translate(${x} ${y})`}
                 onPointerDown={(event) => handlePointerDown(event, item.id)}
               >
-                <ItemVisual visual={item.visual ?? "generic"} />
+                <ItemVisual visual={item.visual ?? "generic"} imageSrc={item.image} />
                 {!isThumbnail ? <text className="sc-renderer__item-label" x="0" y="74">{item.name}</text> : null}
               </g>
             );
           })}
         </g>
       </svg>
+      {interactive && feedback ? (
+        <div className={`sc-feedback sc-feedback--${feedback.kind}`} role="alertdialog" aria-live="polite" onClick={() => setFeedback(null)}>
+          <div className="sc-feedback__panel" onClick={(event) => event.stopPropagation()}>
+            <div className="sc-feedback__icon" aria-hidden>{feedback.kind === "success" ? "🎉" : "🤔"}</div>
+            <p className="sc-feedback__msg">{feedback.message}</p>
+            <button type="button" className="sc-feedback__btn" onClick={() => setFeedback(null)}>知道啦</button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -282,7 +309,9 @@ export function ClassifyGameRenderer({
 export function StudentInteractiveGame(props: ClassifyGameRendererProps) {
   const state = (props.state ?? createInitialState(props.config, props.studentId)) as ClassifyStudentGameState;
   const canSubmit = state.correctCount >= state.totalCount && state.totalCount > 0;
+  const [submitFeedback, setSubmitFeedback] = useState<string>("");
   const submit = () => {
+    setSubmitFeedback(props.config.successFeedback?.message || "真棒，全部放对了！");
     const event: OperationEvent = {
       lessonId: props.lessonId ?? "",
       activityId: props.config.activityId,
@@ -304,6 +333,15 @@ export function StudentInteractiveGame(props: ClassifyGameRendererProps) {
           提交答案
         </button>
       </div>
+      {submitFeedback ? (
+        <div className="sc-feedback sc-feedback--success" role="alertdialog" aria-live="polite" onClick={() => setSubmitFeedback("")}>
+          <div className="sc-feedback__panel" onClick={(event) => event.stopPropagation()}>
+            <div className="sc-feedback__icon" aria-hidden>🎉</div>
+            <p className="sc-feedback__msg">{submitFeedback}</p>
+            <button type="button" className="sc-feedback__btn" onClick={() => setSubmitFeedback("")}>知道啦</button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -320,7 +358,25 @@ export function StudentZoomGame(props: ClassifyGameRendererProps) {
   return <ClassifyGameRenderer {...props} interactive={false} variant="zoom" />;
 }
 
-function ItemVisual({ visual }: { visual: string }) {
+function ItemVisual({ visual, imageSrc }: { visual: string; imageSrc?: string }) {
+  // 优先用自定义图片
+  if (imageSrc) {
+    return (
+      <g>
+        <rect x="-44" y="-52" width="88" height="88" rx="12" className="sc-item-img-bg" />
+        <image
+          href={imageSrc}
+          x="-40" y="-48"
+          width="80"
+          height="80"
+          preserveAspectRatio="xMidYMid meet"
+          clipPath="url(#item-clip)"
+          style={{ borderRadius: 8 }}
+        />
+      </g>
+    );
+  }
+
   if (visual === "apple") {
     return (
       <g>

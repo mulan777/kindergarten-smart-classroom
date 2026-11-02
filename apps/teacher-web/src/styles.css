@@ -360,8 +360,11 @@ select {
 
 .designer-page {
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 18px;
+  height: 100vh;
   min-height: 100vh;
+  overflow: hidden;
   padding: 20px;
 }
 
@@ -387,13 +390,21 @@ select {
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr) 340px;
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .designer-sidebar,
 .designer-inspector {
   display: grid;
+  align-content: start;
   gap: 14px;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
 }
 
 .designer-sidebar section,
@@ -469,6 +480,31 @@ select {
   background: #e9f8f3;
 }
 
+/* 内置模板卡片：暖黄色调，区别于逻辑类型按钮 */
+.builtin-template-card {
+  display: grid;
+  gap: 6px;
+  border: 1.5px solid #d97706;
+  border-radius: 8px;
+  padding: 12px;
+  background: #fffbeb;
+  color: #172026;
+  text-align: left;
+  transition: background 0.15s, border-color 0.15s;
+}
+.builtin-template-card:hover {
+  background: #fef3c7;
+  border-color: #b45309;
+}
+.builtin-template-card strong {
+  font-size: 14px;
+}
+.builtin-template-card span {
+  font-size: 12px;
+  color: #78350f;
+  line-height: 1.4;
+}
+
 .designer-main {
   display: grid;
   gap: 12px;
@@ -501,8 +537,14 @@ select {
 }
 
 .designer-stage-wrap {
+  position: sticky;
+  top: 0;
   display: grid;
+  align-self: start;
   min-width: 0;
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid #c9d7d0;
   border-radius: 8px;
   padding: 12px;
@@ -742,6 +784,21 @@ select {
   min-height: calc(100vh - 96px);
 }
 
+/* 左栏折叠 */
+.whiteboard-mode .designer-layout--left-collapsed {
+  grid-template-columns: 32px minmax(0, 1fr) 262px;
+}
+
+/* 右栏折叠 */
+.whiteboard-mode .designer-layout--right-collapsed {
+  grid-template-columns: 156px minmax(0, 1fr) 32px;
+}
+
+/* 两栏都折叠 */
+.whiteboard-mode .designer-layout--left-collapsed.designer-layout--right-collapsed {
+  grid-template-columns: 32px minmax(0, 1fr) 32px;
+}
+
 .whiteboard-mode--presenting .designer-layout {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -756,6 +813,56 @@ select {
   border-right: 1px solid #d8dee2;
   padding: 0;
   background: #f8fafb;
+  overflow: hidden;
+  transition: width 0.2s ease;
+  position: relative;
+}
+
+/* 折叠时隐藏内容，只保留按钮 */
+.designer-sidebar--collapsed section,
+.designer-sidebar--collapsed .whiteboard-page-actions {
+  display: none;
+}
+
+.designer-inspector--collapsed .whiteboard-inspector-tabs,
+.designer-inspector--collapsed .inspector-content-area {
+  display: none;
+}
+
+/* 折叠按钮通用 */
+.sidebar-collapse-btn {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f0f4f8;
+  border: none;
+  border-bottom: 1px solid #d8dee2;
+  cursor: pointer;
+  font-size: 16px;
+  color: #6b7280;
+  transition: background 0.15s, color 0.15s;
+  padding: 0;
+  line-height: 1;
+}
+
+.sidebar-collapse-btn:hover {
+  background: #e2e8f0;
+  color: #1e293b;
+}
+
+/* 折叠状态下按钮拉满高度，变成一个竖条 */
+.designer-sidebar--collapsed .sidebar-collapse-btn,
+.designer-inspector--collapsed .sidebar-collapse-btn {
+  height: 100%;
+  min-height: calc(100vh - 130px);
+  border-bottom: none;
+  font-size: 14px;
+  writing-mode: initial;
 }
 
 .whiteboard-mode .designer-sidebar section {
@@ -813,6 +920,40 @@ select {
   opacity: 0.7;
 }
 
+/* 游戏类型缩略图 */
+.mini-page--game {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px;
+}
+
+.mini-page-game-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.mini-page-game-title {
+  font-size: 9px;
+  font-weight: 600;
+  color: #374151;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* 关卡操作按钮行 */
+.safe-route-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
 .whiteboard-page-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -846,6 +987,15 @@ select {
   gap: 0;
   border-left: 1px solid #d8dee2;
   background: #ffffff;
+  overflow-x: hidden;
+  overflow-y: auto;
+  position: relative;
+}
+
+.inspector-content-area {
+  display: grid;
+  gap: 14px;
+  min-height: 0;
 }
 
 .whiteboard-inspector-tabs {
@@ -1232,3 +1382,244 @@ select {
     grid-template-columns: 1fr;
   }
 }
+
+/* ========== 游戏设计资产上传 & 预览 ========== */
+
+/* 上传行（角色+地图并排） */
+.asset-upload-row {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+
+.asset-upload-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: #f8faff;
+  border: 1px solid #d6e4ff;
+  border-radius: 8px;
+  flex: 1 1 200px;
+}
+
+.asset-label {
+  font-size: 12px;
+  color: #5a6e8f;
+  font-weight: 600;
+  white-space: nowrap;
+  min-width: 70px;
+}
+
+.asset-thumb {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #b0c4de;
+}
+
+.asset-placeholder {
+  font-size: 11px;
+  color: #a0aec0;
+  font-style: italic;
+}
+
+.asset-placeholder-sq {
+  width: 52px;
+  height: 52px;
+  background: #e8eef8;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #a0aec0;
+}
+
+.asset-clear-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #e53e3e;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.asset-clear-btn:hover {
+  background: #fee2e2;
+}
+
+.designer-tool-button--sm {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+/* 游戏实时预览框（右侧小盒子，已废弃保留备用） */
+.game-preview-container {
+  display: none;
+}
+
+/* ===== 中间画布：游戏预览模式 ===== */
+.designer-stage--game-preview {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #0f1626;
+  overflow-y: auto;
+  border-radius: 6px;
+}
+
+.game-canvas-label {
+  background: linear-gradient(90deg, #3b5bdb, #845ef7);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 8px 16px;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.game-canvas-body {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.game-canvas-task-block {
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1a2340;
+}
+
+.game-canvas-task-title {
+  background: rgba(255,255,255,0.08);
+  color: #a8c4ff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 14px;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+
+.game-canvas-classify {
+  width: 100%;
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+/* classify 道具管理 */
+.classify-items-section {
+  margin-top: 16px;
+  padding: 12px;
+  background: #f4f8ff;
+  border: 1px solid #c6d8f5;
+  border-radius: 8px;
+}
+
+.classify-items-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.classify-items-hint {
+  font-size: 11px;
+  color: #8a99b5;
+}
+
+.classify-item-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  background: #fff;
+  border: 1px solid #dce8ff;
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.classify-item-img-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 68px;
+}
+
+.classify-item-fields-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+
+.classify-item-fields-col input,
+.classify-item-fields-col select {
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid #c6d8f5;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+/* sc-item-img-bg: classify 道具图片背景 */
+.sc-item-img-bg {
+  fill: rgba(255, 255, 255, 0.15);
+  stroke: rgba(255, 255, 255, 0.4);
+  stroke-width: 1;
+}
+
+/* ---- 手风琴折叠 section ---- */
+.collapsible-header {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border-radius: 4px;
+  transition: background 0.15s;
+}
+.collapsible-header:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+.collapsible-header h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+}
+.collapsible-arrow {
+  font-size: 14px;
+  color: #8a9a96;
+  min-width: 16px;
+  text-align: center;
+  transition: transform 0.15s;
+}
+.collapsible-header-extra {
+  display: flex;
+  align-items: center;
+}
+.collapsible-body {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* 折叠后 section 缩成只有 header 高度 */
+.designer-sidebar section:has(.collapsible-header),
+.designer-inspector section:has(.collapsible-header) {
+  gap: 0;
+  padding: 10px 12px;
+}
+/* 页面列表区宽一点 */
+.whiteboard-pages.designer-sidebar section:has(.collapsible-header) {
+  padding: 8px;
+}
+

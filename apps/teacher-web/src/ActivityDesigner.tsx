@@ -3,9 +3,11 @@ import type { CSSProperties } from "react";
 import {
   BUILTIN_ACTIVITY_LOGICS,
   DEFAULT_DESIGNED_ACTIVITY,
+  DEFAULT_SAFE_ROUTE_ACTIVITY,
   type ActivityType,
   type Arithmetic10RuleConfig,
   type ClassifyRuleConfig,
+  type ClassifyGameItemDef,
   type DesignedActivity,
   type DesignerAnimationDirection,
   type DesignerAnimationStep,
@@ -14,10 +16,53 @@ import {
   type DesignerLayer,
   type DesignerShapeType,
   type FeedbackConfig,
-  type FeedbackStyle
+  type FeedbackStyle,
+  type SafeRouteRuleConfig,
+  type SafeRouteTask
 } from "@smart-classroom/shared-types";
+import { SafeRouteGameRenderer } from "@smart-classroom/game-renderer";
+import { ClassifyGameRenderer } from "@smart-classroom/game-renderer";
 
 const STORAGE_KEY = "smart-classroom:designed-activities";
+// 备课草稿：保存“正在编辑但还没点保存”的内容，防止刷新/误关丢失。
+const DRAFT_KEY = "smart-classroom:designer-draft";
+
+interface DesignerDraft {
+  pages: DesignedActivity[];
+  activePageIndex: number;
+  savedAt: number;
+}
+
+function loadDraft(): DesignerDraft | null {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DesignerDraft;
+    if (!parsed?.pages?.length) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveDraft(pages: DesignedActivity[], activePageIndex: number) {
+  try {
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ pages, activePageIndex, savedAt: Date.now() } satisfies DesignerDraft)
+    );
+  } catch {
+    /* localStorage 写满或不可用时静默忽略，不阻断备课 */
+  }
+}
+
+function clearDraft() {
+  try {
+    localStorage.removeItem(DRAFT_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 interface ActivityDesignerProps {
   onBack: () => void;
@@ -122,10 +167,51 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
   const [selectedAnimationStepId, setSelectedAnimationStepId] = useState("");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("properties");
   const [presenting, setPresenting] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
   const [animationPreview, setAnimationPreview] = useState<AnimationPreviewState | null>(null);
   const [layerPlayback, setLayerPlayback] = useState<Record<string, LayerPlaybackState>>({});
   const [timelineRunning, setTimelineRunning] = useState(false);
   const [remainingTimelineSegments, setRemainingTimelineSegments] = useState(0);
+  const draftTimerRef = useRef<number | null>(null);
+  const draftReadyRef = useRef(false);
+
+  // 挂载时尝试恢复上次未保存的草稿（刷新/误关后不丢）
+  useEffect(() => {
+    const draft = loadDraft();
+    if (draft && draft.pages.length) {
+      const index = Math.min(Math.max(0, draft.activePageIndex), draft.pages.length - 1);
+      const restored = draft.pages.map((page) => cloneActivity(page));
+      setPages(restored);
+      setActivePageIndex(index);
+      setActivity(cloneActivity(restored[index]));
+      setSelectedLayerId(restored[index].layers[0]?.id ?? "");
+      setSelectedAnimationStepId("");
+    }
+    draftReadyRef.current = true;
+    return () => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+      }
+    };
+    // 仅挂载时执行一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 编辑内容变化时，防抖（400ms）写入草稿
+  useEffect(() => {
+    if (!draftReadyRef.current) return;
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+    }
+    draftTimerRef.current = window.setTimeout(() => {
+      const snapshot = pages.map((page, index) =>
+        index === activePageIndex ? cloneActivity(activity) : cloneActivity(page)
+      );
+      saveDraft(snapshot, activePageIndex);
+    }, 400);
+  }, [activity, pages, activePageIndex]);
+
   const selectedLayer = useMemo(
     () => activity.layers.find((layer) => layer.id === selectedLayerId) ?? null,
     [activity.layers, selectedLayerId]
@@ -162,6 +248,54 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
 
   const updateActivity = (updater: (current: DesignedActivity) => DesignedActivity) => {
     setActivity((current) => updater(current));
+  };
+
+  /** 安全路线：把新的 safeRoute 同步到所有页面 */
+  const syncSafeRouteToAllPages = (newSafeRoute: SafeRouteRuleConfig) => {
+    setActivity((current) => ({ ...current, rule: { ...current.rule, safeRoute: newSafeRoute } }));
+    setPages((current) => current.map((p) => ({ ...p, rule: { ...p.rule, safeRoute: newSafeRoute } })));
+  };
+
+  /** 安全路线：新增一个关卡，同时新增对应页面，并跳转到新页 */
+  const addSafeRouteTaskPage = (newSafeRoute: SafeRouteRuleConfig) => {
+    const newTask = newSafeRoute.tasks[newSafeRoute.tasks.length - 1];
+    const newPage = createActivity("safe_route");
+    newPage.title = `${newTask.sceneTitle} — ${newTask.characterName}`;
+    newPage.canvas.backgroundColor = "#f0fdf4";
+    newPage.rule = { ...newPage.rule, safeRoute: newSafeRoute };
+    setActivity((current) => ({ ...current, rule: { ...current.rule, safeRoute: newSafeRoute } }));
+    setPages((current) => {
+      const synced = current.map((p, i) =>
+        i === activePageIndex
+          ? { ...cloneActivity(activity), rule: { ...activity.rule, safeRoute: newSafeRoute } }
+          : { ...p, rule: { ...p.rule, safeRoute: newSafeRoute } }
+      );
+      return [...synced, cloneActivity(newPage)];
+    });
+    setActivePageIndex(newSafeRoute.tasks.length - 1);
+  };
+
+  /** 安全路线：删除指定关卡，同时删除对应页面 */
+  const removeSafeRouteTaskPage = (taskIndex: number, newSafeRoute: SafeRouteRuleConfig) => {
+    const nextPageIndex = Math.max(
+      0,
+      Math.min(
+        activePageIndex - (taskIndex <= activePageIndex ? 1 : 0),
+        newSafeRoute.tasks.length - 1
+      )
+    );
+    setActivity((current) => ({
+      ...current,
+      title: newSafeRoute.tasks[nextPageIndex]
+        ? `${newSafeRoute.tasks[nextPageIndex].sceneTitle} — ${newSafeRoute.tasks[nextPageIndex].characterName}`
+        : current.title,
+      rule: { ...current.rule, safeRoute: newSafeRoute }
+    }));
+    setPages((current) => {
+      const synced = current.map((p) => ({ ...p, rule: { ...p.rule, safeRoute: newSafeRoute } }));
+      return synced.filter((_, i) => i !== taskIndex);
+    });
+    setActivePageIndex(nextPageIndex);
   };
 
   const updateSelectedLayer = (patch: Partial<DesignerLayer>) => {
@@ -705,6 +839,8 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
     setActivity(nextActivity);
     setSavedActivities(nextSaved);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSaved));
+    // 已正式保存为课件，清掉临时草稿，避免下次进来又恢复旧草稿
+    clearDraft();
   };
 
   const loadActivity = (saved: DesignedActivity) => {
@@ -717,12 +853,13 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
   };
 
   const createFromLogic = (logicType: ActivityType) => {
-    const nextActivity = createActivity(logicType);
+    const templatePages = buildTemplatePages(logicType);
+    const firstPage = templatePages[0];
     clearAnimationTimers();
-    setActivity(nextActivity);
-    setSelectedLayerId(nextActivity.layers[0]?.id ?? "");
+    setActivity(cloneActivity(firstPage));
+    setSelectedLayerId(firstPage.layers[0]?.id ?? "");
     setSelectedAnimationStepId("");
-    setPages([cloneActivity(nextActivity)]);
+    setPages(templatePages.map((p) => cloneActivity(p)));
     setActivePageIndex(0);
     setInspectorTab("logic");
   };
@@ -885,10 +1022,24 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
         </div>
       </header>
 
-      <div className="designer-layout">
-        <aside className="designer-sidebar">
-          <section className="whiteboard-pages">
-            <button className="whiteboard-new-page" type="button" onClick={addPage}>+ 新建页面</button>
+      <div className={`designer-layout${leftCollapsed ? " designer-layout--left-collapsed" : ""}${rightCollapsed ? " designer-layout--right-collapsed" : ""}`}>
+        <aside className={leftCollapsed ? "designer-sidebar designer-sidebar--collapsed" : "designer-sidebar"}>
+          <button
+            type="button"
+            className="sidebar-collapse-btn sidebar-collapse-btn--left"
+            title={leftCollapsed ? "展开左栏" : "折叠左栏"}
+            onClick={() => setLeftCollapsed((v) => !v)}
+          >
+            {leftCollapsed ? "›" : "‹"}
+          </button>
+          <CollapsibleSection
+            title="页面"
+            className="whiteboard-pages"
+            headerExtra={
+              <button className="whiteboard-new-page" type="button" onClick={addPage}>＋</button>
+            }
+            defaultOpen={true}
+          >
             <div className="whiteboard-page-list">
               {pages.map((page, index) => (
                 <button
@@ -906,12 +1057,11 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
               <button type="button" onClick={duplicatePage}>复制页</button>
               <button type="button" onClick={deletePage} disabled={pages.length <= 1}>删除页</button>
             </div>
-          </section>
+          </CollapsibleSection>
 
-          <section>
-            <h2>内置逻辑</h2>
+          <CollapsibleSection title="内置逻辑" defaultOpen={false}>
             <div className="logic-list">
-              {BUILTIN_ACTIVITY_LOGICS.filter((logic) => logic.type !== "safe_route").map((logic) => (
+              {BUILTIN_ACTIVITY_LOGICS.map((logic) => (
                 <button
                   className={activity.rule.logicType === logic.type ? "logic-card logic-card--active" : "logic-card"}
                   type="button"
@@ -923,10 +1073,30 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
                 </button>
               ))}
             </div>
-          </section>
+          </CollapsibleSection>
 
-          <section>
-            <h2>已保存</h2>
+          <CollapsibleSection title="内置模板" defaultOpen={false}>
+            <div className="saved-list">
+              <button
+                type="button"
+                onClick={() => createFromLogic("safe_route")}
+                className="builtin-template-card"
+              >
+                <strong>🗺️ {DEFAULT_SAFE_ROUTE_ACTIVITY.title}</strong>
+                <span>{DEFAULT_SAFE_ROUTE_ACTIVITY.description}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => createFromLogic("classify")}
+                className="builtin-template-card"
+              >
+                <strong>🍎 水果蔬菜分类</strong>
+                <span>把图片或文字拖到一级分类或二级分类目标框。</span>
+              </button>
+            </div>
+          </CollapsibleSection>
+
+          <CollapsibleSection title="已保存" defaultOpen={false}>
             <div className="saved-list">
               {savedActivities.length === 0 ? <p>还没有保存的游戏。</p> : null}
               {savedActivities.map((saved) => (
@@ -936,7 +1106,7 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
                 </button>
               ))}
             </div>
-          </section>
+          </CollapsibleSection>
         </aside>
 
         <div className="designer-main">
@@ -979,6 +1149,80 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
           </div>
 
           <div className="designer-stage-wrap">
+            {/* 当选择了游戏逻辑类型时，中间画布直接显示真实游戏预览 */}
+            {/* 安全路线游戏：中间画布只显示当前页对应的关卡 */}
+            {activity.rule.logicType === "safe_route" && activity.rule.safeRoute ? (() => {
+              const task = activity.rule.safeRoute.tasks[activePageIndex];
+              if (!task) return null;
+              return (
+                <div className="designer-stage designer-stage--game-preview">
+                  <div className="game-canvas-label">
+                    🎮 关卡 {activePageIndex + 1} / {activity.rule.safeRoute.tasks.length}：{task.sceneTitle} — {task.characterName}
+                  </div>
+                  <div className="game-canvas-body">
+                    <SafeRouteGameRenderer
+                      config={{
+                        activityId: "preview",
+                        type: "safe_route",
+                        title: task.sceneTitle,
+                        tasks: [task]
+                      }}
+                      variant="teacher"
+                      interactive={false}
+                    />
+                  </div>
+                </div>
+              );
+            })() : activity.rule.logicType === "classify" && activity.rule.classify ? (() => {
+              const classify = activity.rule.classify;
+              const items = classify.items ?? [];
+              const previewConfig = {
+                activityId: "preview",
+                type: "classify" as const,
+                title: activity.title || "分类游戏",
+                targets: classify.level1Targets.map((name, i) => ({
+                  id: `target_${i}`,
+                  name,
+                  color: ["#4caf50", "#2196f3", "#ff9800", "#e91e63"][i % 4]
+                })),
+                items: items.length > 0
+                  ? items.map((it, i) => {
+                      const targetIdx = classify.level1Targets.indexOf(it.targetName);
+                      return {
+                        id: it.id,
+                        name: it.name,
+                        image: it.imageSrc,
+                        visual: "generic" as const,
+                        correctTargetId: `target_${targetIdx >= 0 ? targetIdx : 0}`,
+                        initialXRatio: 0.1 + (i % 4) * 0.22,
+                        initialYRatio: 0.08 + Math.floor(i / 4) * 0.12
+                      };
+                    })
+                  : classify.level1Targets.flatMap((name, ti) =>
+                      [name + "示例1", name + "示例2"].map((label, li) => ({
+                        id: `auto_${ti}_${li}`,
+                        name: label,
+                        visual: "generic" as const,
+                        correctTargetId: `target_${ti}`,
+                        initialXRatio: 0.1 + ((ti * 2 + li) % 4) * 0.22,
+                        initialYRatio: 0.08
+                      }))
+                    ),
+                backgroundImageSrc: classify.backgroundImageSrc
+              };
+              return (
+                <div className="designer-stage designer-stage--game-preview">
+                  <div className="game-canvas-label">🎮 分类游戏 · 游戏预览（实时）</div>
+                  <div className="game-canvas-classify">
+                    <ClassifyGameRenderer
+                      config={previewConfig as any}
+                      variant="teacher"
+                      interactive={false}
+                    />
+                  </div>
+                </div>
+              );
+            })() : (
             <div
               ref={stageRef}
               className="designer-stage"
@@ -1008,6 +1252,7 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
                 </div>
               ))}
             </div>
+            )}
             {presenting ? (
               <div className="presentation-controls">
                 <button type="button" onClick={restartPresentation} disabled={timelineRunning}>重播本页</button>
@@ -1020,7 +1265,16 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
           </div>
         </div>
 
-        <aside className="designer-inspector">
+        <aside className={rightCollapsed ? "designer-inspector designer-inspector--collapsed" : "designer-inspector"}>
+          <button
+            type="button"
+            className="sidebar-collapse-btn sidebar-collapse-btn--right"
+            title={rightCollapsed ? "展开右栏" : "折叠右栏"}
+            onClick={() => setRightCollapsed((v) => !v)}
+          >
+            {rightCollapsed ? "‹" : "›"}
+          </button>
+          <div className="inspector-content-area">
           <div className="whiteboard-inspector-tabs">
             <button className={inspectorTab === "properties" ? "active" : ""} type="button" onClick={() => setInspectorTab("properties")}>属性</button>
             <button className={inspectorTab === "animation" ? "active" : ""} type="button" onClick={() => setInspectorTab("animation")}>动画</button>
@@ -1030,8 +1284,7 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
           </div>
 
           {inspectorTab === "properties" ? (
-          <section>
-            <h2>游戏信息</h2>
+          <CollapsibleSection title="游戏信息" defaultOpen={true}>
             <label>
               名称
               <input
@@ -1059,7 +1312,7 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
                 }
               />
             </label>
-          </section>
+          </CollapsibleSection>
           ) : null}
 
           {inspectorTab === "properties" ? <LayerInspector layer={selectedLayer} onChange={updateSelectedLayer} onDelete={removeSelected} /> : null}
@@ -1100,7 +1353,14 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
               onDelete={removeSelected}
             />
           ) : null}
-          {inspectorTab === "logic" ? <LogicInspector activity={activity} onChange={setActivity} /> : null}
+          {inspectorTab === "logic" ? <LogicInspector
+            activity={activity}
+            onChange={setActivity}
+            activePageIndex={activePageIndex}
+            onSafeRouteChange={syncSafeRouteToAllPages}
+            onAddSafeRoutePage={addSafeRouteTaskPage}
+            onRemoveSafeRoutePage={removeSafeRouteTaskPage}
+          /> : null}
           {inspectorTab === "logic" ? <FeedbackInspector
             title="成功反馈"
             feedback={activity.successFeedback}
@@ -1111,13 +1371,71 @@ export default function ActivityDesigner({ onBack }: ActivityDesignerProps) {
             feedback={activity.failureFeedback}
             onChange={(feedback) => updateActivity((current) => ({ ...current, failureFeedback: feedback }))}
           /> : null}
+          </div>{/* inspector-content-area */}
         </aside>
       </div>
     </section>
   );
 }
 
+/** 通用手风琴折叠区块 */
+function CollapsibleSection({
+  title,
+  defaultOpen = true,
+  children,
+  headerExtra,
+  className
+}: {
+  title: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+  headerExtra?: React.ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className={className}>
+      <div
+        className={open ? "collapsible-header collapsible-header--open" : "collapsible-header"}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <h2>{title}</h2>
+        {headerExtra ? (
+          <div className="collapsible-header-extra" onClick={(e) => e.stopPropagation()}>
+            {headerExtra}
+          </div>
+        ) : null}
+        <span className="collapsible-arrow">{open ? "▾" : "▸"}</span>
+      </div>
+      {open ? <div className="collapsible-body">{children}</div> : null}
+    </section>
+  );
+}
+
 function MiniPage({ activity }: { activity: DesignedActivity }) {
+  const logicType = activity.rule.logicType;
+
+  // 安全路线：用关卡标题 + 小游戏徽章表示
+  if (logicType === "safe_route") {
+    return (
+      <div className="mini-page mini-page--game" style={{ backgroundColor: activity.canvas.backgroundColor || "#fdf6ec" }}>
+        <span className="mini-page-game-icon">🎮</span>
+        <span className="mini-page-game-title">{activity.title || "安全路线"}</span>
+      </div>
+    );
+  }
+
+  // 分类游戏
+  if (logicType === "classify") {
+    return (
+      <div className="mini-page mini-page--game" style={{ backgroundColor: activity.canvas.backgroundColor || "#f0fdf4" }}>
+        <span className="mini-page-game-icon">🃏</span>
+        <span className="mini-page-game-title">{activity.title || "分类游戏"}</span>
+      </div>
+    );
+  }
+
+  // 普通幻灯片：显示图层色块
   const previewLayers = activity.layers.filter((layer) => layer.visible).slice(0, 5);
   return (
     <div className="mini-page" style={{ backgroundColor: activity.canvas.backgroundColor }}>
@@ -1174,16 +1492,14 @@ function AnimationInspector({
 }) {
   if (!layer) {
     return (
-      <section>
-        <h2>动画</h2>
+      <CollapsibleSection title="动画" defaultOpen={true}>
         <p>选择一个元素后设置出现、动作和消失动画。</p>
-      </section>
+      </CollapsibleSection>
     );
   }
 
   return (
-    <section>
-      <h2>动画</h2>
+    <CollapsibleSection title="动画" defaultOpen={true}>
       <div className="animation-toolbar">
         {(["entrance", "emphasis", "exit"] as AnimationPhase[]).map((phase) => (
           <button
@@ -1243,7 +1559,7 @@ function AnimationInspector({
         ) : null}
       </div>
       {presenting ? <p className="logic-note">空格、PageDown 和右方向键都可以触发下一组动画，Esc 退出授课。</p> : null}
-    </section>
+    </CollapsibleSection>
   );
 }
 function AnimationSelect({
@@ -1315,8 +1631,7 @@ function BackgroundInspector({
   onUpload: (file: File) => void;
 }) {
   return (
-    <section>
-      <h2>背景</h2>
+    <CollapsibleSection title="背景" defaultOpen={true}>
       <label>
         背景色
         <input
@@ -1351,7 +1666,7 @@ function BackgroundInspector({
           </button>
         ))}
       </div>
-    </section>
+    </CollapsibleSection>
   );
 }
 
@@ -1371,8 +1686,7 @@ function OrderInspector({
   onDelete: () => void;
 }) {
   return (
-    <section>
-      <h2>顺序</h2>
+    <CollapsibleSection title="顺序" defaultOpen={true}>
       <div className="layer-order-buttons">
         <button type="button" onClick={() => onMove("front")}>置顶</button>
         <button type="button" onClick={() => onMove("back")}>置底</button>
@@ -1401,7 +1715,7 @@ function OrderInspector({
         />
         显示当前元素
       </label>
-    </section>
+    </CollapsibleSection>
   );
 }
 
@@ -1416,16 +1730,14 @@ function LayerInspector({
 }) {
   if (!layer) {
     return (
-      <section>
-        <h2>图层</h2>
+      <CollapsibleSection title="图层" defaultOpen={true}>
         <p>选择画布中的图片、背景或文字后编辑。</p>
-      </section>
+      </CollapsibleSection>
     );
   }
 
   return (
-    <section>
-      <h2>图层</h2>
+    <CollapsibleSection title="图层" defaultOpen={true}>
       <label>
         名称
         <input value={layer.name} onChange={(event) => onChange({ name: event.target.value })} />
@@ -1499,20 +1811,29 @@ function LayerInspector({
         锁定图层
       </label>
       <button className="danger-button" type="button" onClick={onDelete}>删除当前元素</button>
-    </section>
+    </CollapsibleSection>
   );
 }
 
 function LogicInspector({
   activity,
-  onChange
+  onChange,
+  activePageIndex,
+  onSafeRouteChange,
+  onAddSafeRoutePage,
+  onRemoveSafeRoutePage
 }: {
   activity: DesignedActivity;
   onChange: (activity: DesignedActivity) => void;
+  activePageIndex: number;
+  onSafeRouteChange: (safeRoute: SafeRouteRuleConfig) => void;
+  onAddSafeRoutePage: (newSafeRoute: SafeRouteRuleConfig) => void;
+  onRemoveSafeRoutePage: (taskIndex: number, newSafeRoute: SafeRouteRuleConfig) => void;
 }) {
   const rule = activity.rule;
   const classify = rule.classify ?? defaultClassifyRule();
   const arithmetic10 = rule.arithmetic10 ?? defaultArithmeticRule();
+  const safeRoute = rule.safeRoute ?? defaultSafeRouteRule();
 
   const updateRule = (patch: Partial<DesignedActivity["rule"]>) => {
     onChange({
@@ -1525,15 +1846,14 @@ function LogicInspector({
   };
 
   return (
-    <section>
-      <h2>游戏逻辑</h2>
+    <CollapsibleSection title="游戏逻辑" defaultOpen={true}>
       <label>
         逻辑类型
         <select
           value={rule.logicType}
           onChange={(event) => updateRule({ logicType: event.target.value as ActivityType })}
         >
-          {BUILTIN_ACTIVITY_LOGICS.filter((logic) => logic.type !== "safe_route").map((logic) => (
+          {BUILTIN_ACTIVITY_LOGICS.map((logic) => (
             <option key={logic.type} value={logic.type}>
               {logic.name}
             </option>
@@ -1549,10 +1869,20 @@ function LogicInspector({
         <ArithmeticRuleEditor arithmetic10={arithmetic10} onChange={(next) => updateRule({ arithmetic10: next })} />
       ) : null}
 
-      {!["classify", "arithmetic_10"].includes(rule.logicType) ? (
+      {rule.logicType === "safe_route" ? (
+        <SafeRouteRuleEditor
+          safeRoute={safeRoute}
+          activeTaskIndex={activePageIndex}
+          onChange={(next) => onSafeRouteChange(next)}
+          onAddPage={(next) => onAddSafeRoutePage(next)}
+          onRemovePage={(taskIndex, next) => onRemoveSafeRoutePage(taskIndex, next)}
+        />
+      ) : null}
+
+      {!["classify", "arithmetic_10", "safe_route"].includes(rule.logicType) ? (
         <p className="logic-note">该逻辑已作为模板类型内置，下一步会接入具体评分器和学生端操作。</p>
       ) : null}
-    </section>
+    </CollapsibleSection>
   );
 }
 
@@ -1563,6 +1893,63 @@ function ClassifyRuleEditor({
   classify: ClassifyRuleConfig;
   onChange: (classify: ClassifyRuleConfig) => void;
 }) {
+  const items = classify.items ?? [];
+
+  const addItem = () => {
+    const newItem: ClassifyGameItemDef = {
+      id: `item_${Date.now()}`,
+      name: "新道具",
+      targetName: classify.level1Targets[0] ?? "",
+      imageSrc: undefined
+    };
+    onChange({ ...classify, items: [...items, newItem] });
+  };
+
+  const updateItem = (index: number, patch: Partial<ClassifyGameItemDef>) => {
+    const next = items.map((it, i) => i === index ? { ...it, ...patch } : it);
+    onChange({ ...classify, items: next });
+  };
+
+  const removeItem = (index: number) => {
+    onChange({ ...classify, items: items.filter((_, i) => i !== index) });
+  };
+
+  // 构建 ClassifyActivityConfig 用于预览
+  const previewConfig = {
+    activityId: "preview",
+    type: "classify" as const,
+    title: "分类游戏预览",
+    targets: classify.level1Targets.map((name, i) => ({
+      id: `target_${i}`,
+      name,
+      color: ["#4caf50", "#2196f3", "#ff9800", "#e91e63"][i % 4]
+    })),
+    items: items.length > 0
+      ? items.map((it, i) => {
+          const targetIdx = classify.level1Targets.indexOf(it.targetName);
+          return {
+            id: it.id,
+            name: it.name,
+            image: it.imageSrc,
+            visual: "generic" as const,
+            correctTargetId: `target_${targetIdx >= 0 ? targetIdx : 0}`,
+            initialXRatio: 0.1 + (i % 4) * 0.22,
+            initialYRatio: 0.08 + Math.floor(i / 4) * 0.12
+          };
+        })
+      : classify.level1Targets.flatMap((name, ti) =>
+          [name + "示例1", name + "示例2"].map((label, li) => ({
+            id: `auto_${ti}_${li}`,
+            name: label,
+            visual: "generic" as const,
+            correctTargetId: `target_${ti}`,
+            initialXRatio: 0.1 + ((ti * 2 + li) % 4) * 0.22,
+            initialYRatio: 0.08
+          }))
+        ),
+    backgroundImageSrc: classify.backgroundImageSrc
+  };
+
   return (
     <div className="logic-editor">
       <label>
@@ -1590,6 +1977,94 @@ function ClassifyRuleEditor({
           />
         </label>
       ) : null}
+
+      {/* ===== 游戏背景图 ===== */}
+      <div className="asset-upload-item" style={{ marginTop: 12 }}>
+        <span className="asset-label">游戏背景图</span>
+        {classify.backgroundImageSrc ? (
+          <img src={classify.backgroundImageSrc} alt="背景" className="asset-thumb" />
+        ) : (
+          <span className="asset-placeholder">未设置（默认蓝色背景）</span>
+        )}
+        <label className="designer-tool-button designer-tool-button--sm">
+          {classify.backgroundImageSrc ? "重新上传" : "上传背景"}
+          <input
+            type="file"
+            accept="image/*"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = () => onChange({ ...classify, backgroundImageSrc: reader.result as string });
+              reader.readAsDataURL(file);
+              e.currentTarget.value = "";
+            }}
+          />
+        </label>
+        {classify.backgroundImageSrc ? (
+          <button type="button" className="asset-clear-btn" onClick={() => onChange({ ...classify, backgroundImageSrc: undefined })}>✕ 清除</button>
+        ) : null}
+      </div>
+
+      {/* ===== 道具列表 ===== */}
+      <div className="classify-items-section">
+        <div className="classify-items-header">
+          <strong>道具列表</strong>
+          <span className="classify-items-hint">（为每个道具设置图片和所属分类）</span>
+        </div>
+        {items.map((item, index) => (
+          <div key={item.id} className="classify-item-row">
+            <div className="classify-item-img-col">
+              {item.imageSrc ? (
+                <img src={item.imageSrc} alt={item.name} className="asset-thumb" />
+              ) : (
+                <div className="asset-placeholder-sq">无图</div>
+              )}
+              <label className="designer-tool-button designer-tool-button--sm">
+                {item.imageSrc ? "换图" : "上传图"}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => updateItem(index, { imageSrc: reader.result as string });
+                    reader.readAsDataURL(file);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
+              {item.imageSrc ? (
+                <button type="button" className="asset-clear-btn" onClick={() => updateItem(index, { imageSrc: undefined })}>✕</button>
+              ) : null}
+            </div>
+            <div className="classify-item-fields-col">
+              <input
+                type="text"
+                placeholder="道具名称"
+                value={item.name}
+                onChange={(e) => updateItem(index, { name: e.target.value })}
+              />
+              <select
+                value={item.targetName}
+                onChange={(e) => updateItem(index, { targetName: e.target.value })}
+              >
+                {classify.level1Targets.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </div>
+            <button type="button" className="asset-clear-btn" onClick={() => removeItem(index)}>🗑</button>
+          </div>
+        ))}
+        <button type="button" className="add-task-btn" onClick={addItem}>
+          ＋ 添加道具
+        </button>
+      </div>
+
+      {/* ===== 游戏预览 ===== */}
+      {/* 预览已移至中间画布区域，此处仅保留配置参数 */}
     </div>
   );
 }
@@ -1654,8 +2129,7 @@ function FeedbackInspector({
   onChange: (feedback: FeedbackConfig) => void;
 }) {
   return (
-    <section>
-      <h2>{title}</h2>
+    <CollapsibleSection title={title} defaultOpen={false}>
       <label>
         样式
         <select value={feedback.style} onChange={(event) => onChange({ ...feedback, style: event.target.value as FeedbackStyle })}>
@@ -1702,7 +2176,7 @@ function FeedbackInspector({
         <FeedbackBadge feedback={feedback} />
         {feedback.audioSrc ? <audio src={feedback.audioSrc} controls /> : <span>{feedback.audioName ?? "未上传声音"}</span>}
       </div>
-    </section>
+    </CollapsibleSection>
   );
 }
 
@@ -2059,6 +2533,157 @@ function buildInteractiveSegments(steps: DesignerAnimationStep[]) {
 
   return segments;
 }
+// 每种逻辑类型的模板页面工厂——生成有实际画面内容的多页 pages
+function buildTemplatePages(logicType: ActivityType): DesignedActivity[] {
+  if (logicType === "safe_route") {
+    // 安全路线：每个 task 一页，配对应场景的视觉内容
+    const sceneColors: Record<string, { bg: string; accent: string }> = {
+      hotel: { bg: "#fdf6ec", accent: "#b45309" },
+      mall:  { bg: "#eff6ff", accent: "#1d4ed8" }
+    };
+    return DEFAULT_SAFE_ROUTE_ACTIVITY.tasks.map((task, i) => {
+      const colors = sceneColors[task.sceneId] ?? { bg: "#f0fdf4", accent: "#166534" };
+      const base = createActivity("safe_route");
+      base.id = createId("activity");
+      base.title = `${task.sceneTitle} — ${task.characterName}`;
+      base.canvas.backgroundColor = colors.bg;
+      base.layers = [
+        {
+          id: createId("layer"), kind: "text", name: "场景标题",
+          text: `🏠 ${task.sceneTitle}`,
+          xRatio: 0.5, yRatio: 0.08, widthRatio: 0.6, heightRatio: 0.1,
+          rotation: 0, zIndex: 10, opacity: 1, visible: true,
+          fontSize: 40, fontWeight: 800, color: colors.accent
+        },
+        {
+          id: createId("layer"), kind: "text", name: "任务提示",
+          text: task.prompt,
+          xRatio: 0.5, yRatio: 0.22, widthRatio: 0.8, heightRatio: 0.14,
+          rotation: 0, zIndex: 10, opacity: 1, visible: true,
+          fontSize: 22, fontWeight: 400, color: "#172026",
+          backgroundColor: "#ffffff", borderColor: colors.accent, borderRadius: 10
+        },
+        {
+          id: createId("layer"), kind: "text", name: "角色标签",
+          text: `👤 角色：${task.characterName}　起始：${task.startLabel}`,
+          xRatio: 0.5, yRatio: 0.4, widthRatio: 0.5, heightRatio: 0.09,
+          rotation: 0, zIndex: 10, opacity: 1, visible: true,
+          fontSize: 20, fontWeight: 600, color: "#374151",
+          backgroundColor: "#f9fafb", borderColor: "#d1d5db", borderRadius: 8
+        },
+        {
+          id: createId("layer"), kind: "text", name: "出口列表",
+          text: task.exits.map((e) => `🚪 ${e.label}`).join("　"),
+          xRatio: 0.5, yRatio: 0.53, widthRatio: 0.5, heightRatio: 0.08,
+          rotation: 0, zIndex: 10, opacity: 1, visible: true,
+          fontSize: 18, fontWeight: 400, color: "#4b5563"
+        },
+        {
+          id: createId("layer"), kind: "shape", name: "地图区域占位",
+          shapeType: "rectangle",
+          xRatio: 0.5, yRatio: 0.74, widthRatio: 0.5, heightRatio: 0.4,
+          rotation: 0, zIndex: 1, opacity: 0.18, visible: true,
+          backgroundColor: colors.accent, borderRadius: 12
+        },
+        {
+          id: createId("layer"), kind: "text", name: "地图说明",
+          text: `地图 ${i + 1}/${DEFAULT_SAFE_ROUTE_ACTIVITY.tasks.length}　（游戏时自动渲染）`,
+          xRatio: 0.5, yRatio: 0.74, widthRatio: 0.5, heightRatio: 0.08,
+          rotation: 0, zIndex: 11, opacity: 1, visible: true,
+          fontSize: 15, fontWeight: 400, color: "#6b7280"
+        }
+      ];
+      return base;
+    });
+  }
+
+  if (logicType === "classify") {
+    // 分类活动：3 页——导入页 + 水果页 + 蔬菜页
+    const pages: DesignedActivity[] = [
+      (() => {
+        const a = createActivity("classify");
+        a.title = "分类活动 — 导入";
+        a.canvas.backgroundColor = "#f0fdf4";
+        a.layers = [
+          { id: createId("layer"), kind: "text", name: "主标题",
+            text: "把水果和蔬菜分开！",
+            xRatio: 0.5, yRatio: 0.2, widthRatio: 0.65, heightRatio: 0.14,
+            rotation: 0, zIndex: 10, opacity: 1, visible: true,
+            fontSize: 52, fontWeight: 800, color: "#166534" },
+          { id: createId("layer"), kind: "text", name: "副标题",
+            text: "仔细观察每一样物品，拖到正确的分类框里。",
+            xRatio: 0.5, yRatio: 0.4, widthRatio: 0.7, heightRatio: 0.1,
+            rotation: 0, zIndex: 10, opacity: 1, visible: true,
+            fontSize: 24, fontWeight: 400, color: "#374151" },
+          { id: createId("layer"), kind: "text", name: "水果区",
+            text: "🍎 水果",
+            xRatio: 0.28, yRatio: 0.68, widthRatio: 0.38, heightRatio: 0.22,
+            rotation: 0, zIndex: 2, opacity: 1, visible: true,
+            fontSize: 36, fontWeight: 700, color: "#166534",
+            backgroundColor: "#dcfce7", borderColor: "#16a34a", borderRadius: 12 },
+          { id: createId("layer"), kind: "text", name: "蔬菜区",
+            text: "🥦 蔬菜",
+            xRatio: 0.72, yRatio: 0.68, widthRatio: 0.38, heightRatio: 0.22,
+            rotation: 0, zIndex: 2, opacity: 1, visible: true,
+            fontSize: 36, fontWeight: 700, color: "#92400e",
+            backgroundColor: "#fef3c7", borderColor: "#d97706", borderRadius: 12 }
+        ];
+        return a;
+      })(),
+      (() => {
+        const a = createActivity("classify");
+        a.title = "分类活动 — 游戏";
+        a.canvas.backgroundColor = "#fffbeb";
+        a.layers = [
+          { id: createId("layer"), kind: "text", name: "游戏说明",
+            text: "拖动下面的物品到对应分类框 👇",
+            xRatio: 0.5, yRatio: 0.12, widthRatio: 0.7, heightRatio: 0.1,
+            rotation: 0, zIndex: 10, opacity: 1, visible: true,
+            fontSize: 28, fontWeight: 700, color: "#92400e" },
+          { id: createId("layer"), kind: "text", name: "提示",
+            text: "（游戏元素由游戏引擎渲染，此处可补充背景图或说明文字）",
+            xRatio: 0.5, yRatio: 0.55, widthRatio: 0.7, heightRatio: 0.08,
+            rotation: 0, zIndex: 10, opacity: 1, visible: true,
+            fontSize: 15, fontWeight: 400, color: "#9ca3af" }
+        ];
+        return a;
+      })()
+    ];
+    return pages;
+  }
+
+  if (logicType === "arithmetic_10") {
+    // 算术：保留原有的题目+答案示例层，加一页说明
+    const a = createActivity("arithmetic_10");
+    return [a];
+  }
+
+  // 其他逻辑类型：1 页干净画面 + 标题文字
+  const logicNames: Partial<Record<ActivityType, string>> = {
+    image_text_match: "图片文字配对",
+    sequence: "顺序排列",
+    sort: "高矮大小排序",
+    counting: "数一数",
+    line_match: "连线配对",
+    puzzle: "简单拼图"
+  };
+  const a = createActivity(logicType);
+  a.canvas.backgroundColor = "#f8fafc";
+  a.layers = [
+    { id: createId("layer"), kind: "text", name: "标题",
+      text: logicNames[logicType] ?? a.title,
+      xRatio: 0.5, yRatio: 0.22, widthRatio: 0.6, heightRatio: 0.14,
+      rotation: 0, zIndex: 10, opacity: 1, visible: true,
+      fontSize: 48, fontWeight: 800, color: "#1e293b" },
+    { id: createId("layer"), kind: "text", name: "说明",
+      text: "在此处添加背景图、说明文字或教学内容",
+      xRatio: 0.5, yRatio: 0.48, widthRatio: 0.65, heightRatio: 0.1,
+      rotation: 0, zIndex: 10, opacity: 1, visible: true,
+      fontSize: 20, fontWeight: 400, color: "#64748b" }
+  ];
+  return [a];
+}
+
 function createActivity(logicType: ActivityType): DesignedActivity {
   const now = Date.now();
   const base = cloneActivity(DEFAULT_DESIGNED_ACTIVITY);
@@ -2078,10 +2703,13 @@ function createActivity(logicType: ActivityType): DesignedActivity {
     ...base,
     id: createId("activity"),
     title: titleByLogic[logicType],
+    // 非 classify 类型清空继承来的水果/蔬菜层，从干净画面起步
+    layers: logicType === "classify" ? base.layers : [],
     rule: {
       logicType,
       classify: logicType === "classify" ? defaultClassifyRule() : base.rule.classify,
-      arithmetic10: logicType === "arithmetic_10" ? defaultArithmeticRule() : base.rule.arithmetic10
+      arithmetic10: logicType === "arithmetic_10" ? defaultArithmeticRule() : base.rule.arithmetic10,
+      safeRoute: logicType === "safe_route" ? defaultSafeRouteRule() : base.rule.safeRoute
     },
     createdAt: now,
     updatedAt: now
@@ -2097,6 +2725,14 @@ function createActivity(logicType: ActivityType): DesignedActivity {
         createTextLayer("答案 6", "6", 0.5, 0.66, 0.14, 0.16, 44),
         createTextLayer("答案 8", "8", 0.72, 0.66, 0.14, 0.16, 44)
       ]
+    };
+  }
+
+  if (logicType === "safe_route") {
+    return {
+      ...activity,
+      title: DEFAULT_SAFE_ROUTE_ACTIVITY.title,
+      description: DEFAULT_SAFE_ROUTE_ACTIVITY.description ?? "观察平面图，为角色设计到安全出口的最短路线。"
     };
   }
 
@@ -2154,6 +2790,241 @@ function defaultArithmeticRule(): Arithmetic10RuleConfig {
     questionCount: 5,
     answerMode: "click"
   };
+}
+
+function defaultSafeRouteRule(): SafeRouteRuleConfig {
+  return {
+    tasks: DEFAULT_SAFE_ROUTE_ACTIVITY.tasks.map((t) => ({ ...t }))
+  };
+}
+
+function SafeRouteRuleEditor({
+  safeRoute,
+  activeTaskIndex,
+  onChange,
+  onAddPage,
+  onRemovePage
+}: {
+  safeRoute: SafeRouteRuleConfig;
+  activeTaskIndex: number;
+  onChange: (safeRoute: SafeRouteRuleConfig) => void;
+  onAddPage: (newSafeRoute: SafeRouteRuleConfig) => void;
+  onRemovePage: (taskIndex: number, newSafeRoute: SafeRouteRuleConfig) => void;
+}) {
+  // 只操作当前页对应的关卡
+  const task = safeRoute.tasks[activeTaskIndex];
+  if (!task) {
+    return <p className="logic-note">暂无关卡，请点击「＋ 添加关卡」</p>;
+  }
+
+  const updateTask = (patch: Partial<SafeRouteTask>) => {
+    onChange({
+      ...safeRoute,
+      tasks: safeRoute.tasks.map((t, i) => (i === activeTaskIndex ? { ...t, ...patch } : t))
+    });
+  };
+
+  const addTask = () => {
+    const newTask: SafeRouteTask = {
+      id: `task_${Date.now()}`,
+      sceneId: "custom",
+      sceneTitle: "新场景",
+      prompt: "帮角色找到到安全出口的最短路线。",
+      characterName: "派派",
+      startLabel: "起点",
+      layout: ["#####", "#...#", "#...#", "#...#", "#####"],
+      start: { row: 1, col: 1 },
+      exits: [{ id: `exit_${Date.now()}`, label: "安全出口", row: 3, col: 3 }],
+      shortestPath: ["down", "down", "right", "right"]
+    };
+    const newSafeRoute = { ...safeRoute, tasks: [...safeRoute.tasks, newTask] };
+    onAddPage(newSafeRoute);
+  };
+
+  const removeTask = () => {
+    if (safeRoute.tasks.length <= 1) return;
+    const newSafeRoute = { ...safeRoute, tasks: safeRoute.tasks.filter((_, i) => i !== activeTaskIndex) };
+    onRemovePage(activeTaskIndex, newSafeRoute);
+  };
+
+  return (
+    <div className="logic-editor">
+      <div className="safe-route-task-fields">
+        <label>
+          场景名称
+          <input
+            type="text"
+            value={task.sceneTitle}
+            onChange={(e) => updateTask({ sceneTitle: e.target.value })}
+          />
+        </label>
+        <label>
+          角色名称
+          <input
+            type="text"
+            value={task.characterName}
+            onChange={(e) => updateTask({ characterName: e.target.value })}
+          />
+        </label>
+        <label>
+          起始位置标签（如：326房间、玩具区）
+          <input
+            type="text"
+            value={task.startLabel}
+            onChange={(e) => updateTask({ startLabel: e.target.value })}
+          />
+        </label>
+        <label>
+          任务提示语
+          <textarea
+            value={task.prompt}
+            rows={2}
+            onChange={(e) => updateTask({ prompt: e.target.value })}
+          />
+        </label>
+        <label>
+          地图布局（每行一条，# = 墙壁，. = 可走路径）
+          <textarea
+            className="safe-route-layout"
+            value={task.layout.join("\n")}
+            rows={task.layout.length + 1}
+            spellCheck={false}
+            onChange={(e) =>
+              updateTask({ layout: e.target.value.split("\n").filter((r) => r.length > 0) })
+            }
+          />
+        </label>
+        <div className="field-grid">
+          <label>
+            起点行（0 起）
+            <input
+              type="number"
+              min={0}
+              value={task.start.row}
+              onChange={(e) =>
+                updateTask({ start: { ...task.start, row: Number(e.target.value) } })
+              }
+            />
+          </label>
+          <label>
+            起点列（0 起）
+            <input
+              type="number"
+              min={0}
+              value={task.start.col}
+              onChange={(e) =>
+                updateTask({ start: { ...task.start, col: Number(e.target.value) } })
+              }
+            />
+          </label>
+        </div>
+        <label>
+          出口列表（每行：标签,行,列）
+          <textarea
+            value={task.exits.map((ex) => `${ex.label},${ex.row},${ex.col}`).join("\n")}
+            rows={task.exits.length + 1}
+            placeholder={"安全出口A,5,1\n安全出口B,5,7"}
+            onChange={(e) => {
+              const exits = e.target.value
+                .split("\n")
+                .filter((l) => l.includes(","))
+                .map((line, i) => {
+                  const [label = "出口", rowStr = "0", colStr = "0"] = line.split(",");
+                  return { id: task.exits[i]?.id ?? `exit_${Date.now()}_${i}`, label: label.trim(), row: Number(rowStr), col: Number(colStr) };
+                });
+              if (exits.length > 0) updateTask({ exits });
+            }}
+          />
+        </label>
+        <label>
+          最短路径（逗号分隔：up/down/left/right）
+          <input
+            type="text"
+            value={task.shortestPath.join(",")}
+            placeholder="down,down,right,right"
+            onChange={(e) =>
+              updateTask({
+                shortestPath: e.target.value
+                  .split(",")
+                  .map((d) => d.trim())
+                  .filter((d): d is "up" | "down" | "left" | "right" =>
+                    ["up", "down", "left", "right"].includes(d)
+                  )
+              })
+            }
+          />
+        </label>
+
+        {/* ===== 图片资产 ===== */}
+        <div className="asset-upload-row">
+          <div className="asset-upload-item">
+            <span className="asset-label">角色图片</span>
+            {task.characterImageSrc ? (
+              <img src={task.characterImageSrc} alt="角色" className="asset-thumb" />
+            ) : (
+              <span className="asset-placeholder">未设置（将显示 emoji）</span>
+            )}
+            <label className="designer-tool-button designer-tool-button--sm">
+              {task.characterImageSrc ? "重新上传" : "上传角色图"}
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => updateTask({ characterImageSrc: reader.result as string });
+                  reader.readAsDataURL(file);
+                  e.currentTarget.value = "";
+                }}
+              />
+            </label>
+            {task.characterImageSrc ? (
+              <button type="button" className="asset-clear-btn" onClick={() => updateTask({ characterImageSrc: undefined })}>✕ 清除</button>
+            ) : null}
+          </div>
+          <div className="asset-upload-item">
+            <span className="asset-label">地图背景图</span>
+            {task.mapBackgroundSrc ? (
+              <img src={task.mapBackgroundSrc} alt="地图背景" className="asset-thumb" />
+            ) : (
+              <span className="asset-placeholder">未设置（默认棋盘格）</span>
+            )}
+            <label className="designer-tool-button designer-tool-button--sm">
+              {task.mapBackgroundSrc ? "重新上传" : "上传地图背景"}
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => updateTask({ mapBackgroundSrc: reader.result as string });
+                  reader.readAsDataURL(file);
+                  e.currentTarget.value = "";
+                }}
+              />
+            </label>
+            {task.mapBackgroundSrc ? (
+              <button type="button" className="asset-clear-btn" onClick={() => updateTask({ mapBackgroundSrc: undefined })}>✕ 清除</button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {/* 底部操作按钮 */}
+      <div className="safe-route-actions">
+        <button type="button" className="add-task-btn" onClick={addTask}>
+          ＋ 添加关卡
+        </button>
+        {safeRoute.tasks.length > 1 ? (
+          <button type="button" className="remove-task-btn" onClick={removeTask}>
+            🗑 删除此关卡
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 function loadSavedActivities() {

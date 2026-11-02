@@ -37,7 +37,7 @@ const DIRECTION_TEXT: Record<Direction, string> = {
   left: "←"
 };
 
-// 角色映射：根据角色名/起点标签返回头像 emoji
+// 角色映射：根据角色名/起点标签返回头像 emoji（图片未配置时降级用）
 function getCharacterAvatar(characterName: string): string {
   const name = characterName ?? "";
   if (name.includes("派派")) return "👦";
@@ -49,6 +49,21 @@ function getCharacterAvatar(characterName: string): string {
   if (/[男]/.test(name)) return "👦";
   if (/[女]/.test(name)) return "👧";
   return "🧒";
+}
+
+/** 渲染角色头像：优先用自定义图片，无则 emoji 降级 */
+function CharacterFace({ task, className }: { task: SafeRouteTask; className?: string }) {
+  if (task.characterImageSrc) {
+    return (
+      <img
+        src={task.characterImageSrc}
+        alt={task.characterName}
+        className={`sr-character__img ${className ?? ""}`}
+        style={{ width: "100%", height: "100%", objectFit: "contain", borderRadius: "50%" }}
+      />
+    );
+  }
+  return <span className="sr-character__face" aria-hidden>{getCharacterAvatar(task.characterName)}</span>;
 }
 
 export function SafeRouteGameRenderer({
@@ -78,15 +93,11 @@ export function SafeRouteGameRenderer({
   const lastIsCorrect = activeTaskState?.isCorrect;
   const lastIsSolved = activeTaskState?.isSolved;
   useEffect(() => {
-    if (!interactive) return;
-    if (lastIsSolved) {
-      setFeedback({ kind: "win", message: `太棒啦！${activeTask.characterName}找到了最短的安全路线 🎉` });
-      return;
-    }
+    if (!interactive || lastIsSolved) return;
     if (lastIsCorrect === false) {
-      setFeedback({ kind: "fail", message: "这条路线还不对，再想想看～" });
+      setFeedback({ kind: "fail", message: config.failureFeedback?.message || "这条路线还不对，再想想看～" });
     }
-  }, [lastIsCorrect, lastIsSolved, activeTask.id, interactive, activeTask.characterName]);
+  }, [lastIsCorrect, lastIsSolved, activeTask.id, interactive, config.failureFeedback?.message]);
   // 角色当前所在的位置（从起点走过若干步后的格子）
   const characterPos = trace.current;
   // 角色是否已经从起点离开
@@ -146,6 +157,16 @@ export function SafeRouteGameRenderer({
       return;
     }
 
+    const currentSteps = activeTaskState?.steps ?? [];
+    const currentTrace = buildRouteTrace(activeTask, currentSteps);
+    const solved = currentTrace.valid && currentTrace.reachedExit && currentSteps.length === activeTask.shortestPath.length;
+    setFeedback({
+      kind: solved ? "win" : "fail",
+      message: solved
+        ? config.successFeedback?.message || `太棒啦！${activeTask.characterName}找到了最短的安全路线 🎉`
+        : config.failureFeedback?.message || "这条路线还不对，再想想看～"
+    });
+
     emit({
       ...buildBase(),
       eventType: "route_check",
@@ -186,7 +207,11 @@ export function SafeRouteGameRenderer({
             return (
               <div key={task.id} className={statusClass}>
                 <strong>
-                  <span className="sr-task-chip__avatar" aria-hidden>{getCharacterAvatar(task.characterName)}</span>
+                  <span className="sr-task-chip__avatar" aria-hidden>
+                    {task.characterImageSrc
+                      ? <img src={task.characterImageSrc} alt={task.characterName} style={{ width: 18, height: 18, borderRadius: "50%", verticalAlign: "middle", objectFit: "cover" }} />
+                      : getCharacterAvatar(task.characterName)}
+                  </span>
                   {index + 1}. {task.sceneTitle}
                 </strong>
                 <span>{task.characterName}</span>
@@ -203,7 +228,14 @@ export function SafeRouteGameRenderer({
             style={
               {
                 "--sr-rows": String(rows),
-                "--sr-cols": String(cols)
+                "--sr-cols": String(cols),
+                ...(activeTask.mapBackgroundSrc
+                  ? {
+                      backgroundImage: `url(${activeTask.mapBackgroundSrc})`,
+                      backgroundSize: "cover",
+                      backgroundPosition: "center"
+                    }
+                  : {})
               } as CSSProperties
             }
           >
@@ -239,13 +271,13 @@ export function SafeRouteGameRenderer({
                         <span className="sr-cell__exit-text">出口</span>
                       </span>
                     ) : null}
-                    {/* 角色头像：渲染在角色当前所在的格子上 */}
+                    {/* 角色头像：渲染在角色当前所在的格子上，优先用自定义图片 */}
                     {isCharacterHere && !isBlocked ? (
                       <span
                         className={`sr-character ${activeTaskState?.isSolved ? "sr-character--cheer" : ""}`}
                         aria-label={activeTask.characterName}
                       >
-                        <span className="sr-character__face" aria-hidden>{characterAvatar}</span>
+                        <CharacterFace task={activeTask} />
                         <span className="sr-character__name">{activeTask.characterName}</span>
                       </span>
                     ) : null}

@@ -1518,3 +1518,313 @@ input::placeholder {
 .teacher-page:has(.zoom-layout) {
   grid-template-rows: auto auto 1fr !important;
 }
+
+/* =====================================================
+ *  v8 教师端回放控制条
+ * ===================================================== */
+
+.replay-controls {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.7) 0%, rgba(238,243,241,0.4) 100%);
+  border: 1px solid rgba(15, 118, 110, 0.10);
+}
+
+.replay-controls--empty {
+  text-align: center;
+  padding: 20px 14px;
+}
+
+.replay-load-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 22px !important;
+  border-radius: 999px !important;
+  font-size: 15px !important;
+  font-weight: 700;
+}
+
+.replay-hint {
+  margin: 8px 0 0;
+  color: #4f615b;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* 关卡选择 */
+.replay-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.replay-task-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px !important;
+  padding: 0 10px !important;
+  border-radius: 8px !important;
+  font-size: 12px !important;
+  font-weight: 700;
+  background: rgba(15, 118, 110, 0.08) !important;
+  color: #0a4d48 !important;
+  border: 1px solid rgba(15, 118, 110, 0.15) !important;
+  box-shadow: none !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.replay-task-btn:hover:not(:disabled) {
+  background: rgba(15, 118, 110, 0.18) !important;
+  filter: none !important;
+  transform: none !important;
+}
+
+.replay-task-btn:disabled {
+  opacity: 0.4;
+}
+
+/* 进度条 */
+.replay-track-wrap {
+  position: relative;
+  height: 36px;
+  display: flex;
+  align-items: center;
+}
+
+.replay-track {
+  width: 100%;
+  height: 6px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: rgba(15, 118, 110, 0.12);
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+  border: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+}
+
+.replay-track::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #14b8a6, #0f766e);
+  border: 2px solid #fff;
+  cursor: grab;
+  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.35);
+}
+
+.replay-track::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #14b8a6, #0f766e);
+  border: 2px solid #fff;
+  cursor: grab;
+  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.35);
+}
+
+/* 标记点叠加层 */
+.replay-markers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.replay-marker {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0 !important;
+  border-radius: 999px !important;
+  font-size: 12px !important;
+  font-weight: 800;
+  border: 2px solid #fff !important;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.18) !important;
+  transition: transform 120ms ease;
+}
+
+.replay-marker:hover {
+  transform: translate(-50%, -50%) scale(1.2);
+  filter: none !important;
+  z-index: 5;
+}
+
+.replay-marker--task_start {
+  background: rgba(148, 163, 184, 0.85) !important;
+  color: #fff !important;
+  width: 14px;
+  height: 14px;
+  font-size: 9px !important;
+}
+
+.replay-marker--check_ok {
+  background: linear-gradient(135deg, #16a34a, #15803d) !important;
+  color: #fff !important;
+}
+
+.replay-marker--check_fail {
+  background: linear-gradient(135deg, #dc2626, #b91c1c) !important;
+  color: #fff !important;
+}
+
+.replay-marker--submit {
+  background: linear-gradient(135deg, #f97316, #c2410c) !important;
+  color: #fff !important;
+  width: 26px;
+  height: 26px;
+  font-size: 14px !important;
+}
+
+/* 进度文本 */
+.replay-progress-text {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #4f615b;
+  font-weight: 600;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
+.replay-legend {
+  display: flex;
+  gap: 8px;
+}
+
+.replay-legend__ok {
+  color: #15803d;
+  font-weight: 800;
+}
+
+.replay-legend__fail {
+  color: #b91c1c;
+  font-weight: 800;
+}
+
+/* 控制按钮 */
+.replay-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.replay-btn {
+  width: 36px;
+  height: 36px;
+  padding: 0 !important;
+  display: grid !important;
+  place-items: center;
+  border-radius: 10px !important;
+  font-size: 14px !important;
+  background: #ffffff !important;
+  color: #0e1f1a !important;
+  border: 1px solid rgba(15, 118, 110, 0.18) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+  flex: 0 0 auto;
+}
+
+.replay-btn:hover:not(:disabled) {
+  background: #e6f4f1 !important;
+  border-color: #0f766e !important;
+  filter: none !important;
+  transform: none !important;
+}
+
+.replay-btn--play {
+  width: 44px;
+  height: 44px;
+  font-size: 18px !important;
+  background: linear-gradient(135deg, #14b8a6, #0f766e) !important;
+  color: #fff !important;
+  border: 0 !important;
+  box-shadow: 0 4px 10px rgba(15, 118, 110, 0.3) !important;
+}
+
+.replay-btn--play:hover:not(:disabled) {
+  filter: brightness(1.05) !important;
+  background: linear-gradient(135deg, #14b8a6, #0f766e) !important;
+}
+
+.replay-btn--stop {
+  margin-left: auto;
+  background: rgba(180, 35, 24, 0.08) !important;
+  color: #b42318 !important;
+  border-color: rgba(180, 35, 24, 0.2) !important;
+}
+
+.replay-btn--stop:hover:not(:disabled) {
+  background: rgba(180, 35, 24, 0.15) !important;
+}
+
+.replay-speed {
+  display: flex;
+  gap: 2px;
+  border-radius: 8px;
+  padding: 2px;
+  background: rgba(15, 118, 110, 0.08);
+  margin: 0 4px;
+}
+
+.replay-speed-btn {
+  min-height: 30px !important;
+  padding: 0 8px !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: #4f615b !important;
+  border: 0 !important;
+  font-size: 11px !important;
+  font-weight: 700;
+  font-family: "JetBrains Mono", monospace;
+  box-shadow: none !important;
+}
+
+.replay-speed-btn.is-active {
+  background: linear-gradient(135deg, #14b8a6, #0f766e) !important;
+  color: #fff !important;
+  box-shadow: 0 2px 4px rgba(15, 118, 110, 0.25) !important;
+}
+
+.replay-speed-btn:hover:not(:disabled):not(.is-active) {
+  background: rgba(15, 118, 110, 0.12) !important;
+  color: #0a4d48 !important;
+  filter: none !important;
+  transform: none !important;
+}
+
+/* v8.1 关卡选择按钮 active 态 + 0.1x 速度按钮宽度 */
+
+.replay-task-btn.is-active {
+  background: linear-gradient(135deg, #14b8a6, #0f766e) !important;
+  color: #fff !important;
+  border-color: transparent !important;
+  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.3) !important;
+}
+
+.replay-task-btn.is-active:hover:not(:disabled) {
+  background: linear-gradient(135deg, #14b8a6, #0f766e) !important;
+  filter: brightness(1.05);
+}
+
+/* 0.1x 倍速按钮加宽一点 */
+.replay-speed-btn {
+  min-width: 36px !important;
+  padding: 0 6px !important;
+}

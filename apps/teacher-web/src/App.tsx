@@ -16,6 +16,7 @@ import type {
   LessonSnapshot,
   OperationEvent,
   ReplayPayload,
+  SafeRouteActivityConfig,
   StudentGameState,
   StudentRealtimeView
 } from "@smart-classroom/shared-types";
@@ -51,6 +52,9 @@ export default function App() {
   const [replayIndex, setReplayIndex] = useState(0);
   const [replayState, setReplayState] = useState<StudentGameState | null>(null);
   const [replaying, setReplaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState<number>(1);
+  // 选定的关卡限制：null 表示全部回放，否则只回放该关 [start, end] 范围
+  const [replayTaskRange, setReplayTaskRange] = useState<{ taskIndex: number; start: number; end: number } | null>(null);
   const [savedPreparedActivities, setSavedPreparedActivities] = useState<DesignedActivity[]>(() => loadPreparedActivities());
   const [selectedActivityId, setSelectedActivityId] = useState(DEFAULT_SAFE_ROUTE_ACTIVITY.activityId);
 
@@ -138,16 +142,61 @@ export default function App() {
     };
   }, []);
 
+  // 浏览器历史集成：让物理后退键 / 手势能在各视图间导航，而不是直接离开网站。
+  // 思路：view 变化时 pushState 一条历史记录，popstate（后退）时把 view 还原回去。
+  useEffect(() => {
+    const seedView = (window.history.state as { view?: ViewName } | null)?.view;
+    if (seedView !== view) {
+      window.history.replaceState({ view }, "");
+    }
+    const onPopState = (event: PopStateEvent) => {
+      const targetView = (event.state as { view?: ViewName } | null)?.view;
+      if (targetView) {
+        setView(targetView);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+    // 只在挂载时绑定一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const currentHistoryView = (window.history.state as { view?: ViewName } | null)?.view;
+    if (currentHistoryView !== view) {
+      window.history.pushState({ view }, "");
+    }
+  }, [view]);
+
+  // 统一的"返回上一步"入口：优先用浏览器历史回退，保证和后退键行为一致。
+  const goBack = () => {
+    window.history.back();
+  };
+
+  // view 变化时持续同步到 localStorage，防止刷新后丢失授课状态（zoom/results 等也需要保存）
+  useEffect(() => {
+    const lessonId = localStorage.getItem("smart-classroom:teacher:lessonId");
+    if (!lessonId) return;
+    const persistableViews: ViewName[] = ["wait", "monitor", "zoom", "results"];
+    if (persistableViews.includes(view)) {
+      localStorage.setItem("smart-classroom:teacher:view", view);
+    }
+  }, [view]);
+
   useEffect(() => {
     if (!replaying || !snapshot || !focusedStudentId) {
       return;
     }
 
-    if (replayIndex >= replayEvents.length) {
+    // 关卡范围限制：到达关卡末尾时停止
+    const upperBound = replayTaskRange ? replayTaskRange.end : replayEvents.length;
+    if (replayIndex >= upperBound) {
       setReplaying(false);
       return;
     }
 
+    const baseDelay = getReplayDelay(replayEvents, replayIndex);
+    const adjustedDelay = Math.max(8, Math.round(baseDelay / Math.max(0.1, replaySpeed)));
     const timer = window.setTimeout(() => {
       const event = replayEvents[replayIndex];
       setReplayState((current) =>
@@ -158,10 +207,10 @@ export default function App() {
         )
       );
       setReplayIndex((index) => index + 1);
-    }, getReplayDelay(replayEvents, replayIndex));
+    }, adjustedDelay);
 
     return () => window.clearTimeout(timer);
-  }, [focusedStudentId, replayEvents, replayIndex, replaying, snapshot]);
+  }, [focusedStudentId, replayEvents, replayIndex, replaying, replaySpeed, replayTaskRange, snapshot]);
 
   const focusedStudent = useMemo(
     () => snapshot?.students.find((student) => student.student.id === focusedStudentId) ?? null,
@@ -281,22 +330,40 @@ export default function App() {
     setView("zoom");
   };
 
-  const startReplay = async () => {
-    if (!snapshot || !focusedStudentId) {
-      return;
-    }
-
+  const loadReplay = async () => {
+    if (!snapshot || !focusedStudentId) return;
     const response = await fetch(`${API_URL}/lessons/${snapshot.lesson.id}/replay/${focusedStudentId}`);
     const payload = (await response.json()) as { ok: boolean; replay?: ReplayPayload; error?: string };
     if (!payload.ok || !payload.replay) {
       setError(payload.error ?? "无法读取回放数据");
-      return;
+      return null;
     }
-
     setReplayEvents(payload.replay.events);
     setReplayState(createInitialState(snapshot.activityConfig, focusedStudentId));
     setReplayIndex(0);
-    setReplaying(true);
+    setReplaying(false);
+    return payload.replay.events;
+  };
+
+  const startReplay = async () => {
+    const events = await loadReplay();
+    if (events) setReplaying(true);
+  };
+
+  const togglePlay = () => {
+    if (!replayEvents.length) {
+      startReplay();
+      return;
+    }
+    const upperBound = replayTaskRange ? replayTaskRange.end : replayEvents.length;
+    const lowerBound = replayTaskRange ? replayTaskRange.start : 0;
+    if (replayIndex >= upperBound) {
+      // 已到末尾，重置到 range 起点（或全局开头）
+      seekReplay(lowerBound);
+      setReplaying(true);
+      return;
+    }
+    setReplaying((p) => !p);
   };
 
   const stopReplay = () => {
@@ -304,6 +371,25 @@ export default function App() {
     setReplayState(null);
     setReplayEvents([]);
     setReplayIndex(0);
+    setReplayTaskRange(null);
+  };
+
+  // 跳转到指定 event index（重新 walk 累积 state 保证正确）
+  const seekReplay = (targetIndex: number) => {
+    if (!snapshot || !focusedStudentId || !replayEvents.length) return;
+    const safe = Math.max(0, Math.min(replayEvents.length, targetIndex));
+    let st = createInitialState(snapshot.activityConfig, focusedStudentId, replayEvents[0]?.timestamp);
+    for (let i = 0; i < safe; i++) {
+      st = applyOperationEvent(st, replayEvents[i], snapshot.activityConfig);
+    }
+    setReplayState(st);
+    setReplayIndex(safe);
+  };
+
+  const stepReplay = (delta: number) => {
+    if (!replayEvents.length) return;
+    setReplaying(false);
+    seekReplay(replayIndex + delta);
   };
 
   return (
@@ -355,7 +441,7 @@ export default function App() {
 
       {view === "wait" && snapshot ? (
         <section className="teacher-page">
-          <Header snapshot={snapshot} onEndLesson={endLesson} />
+          <Header snapshot={snapshot} onEndLesson={endLesson} onBack={() => setView("create")} />
           <div className="wait-layout">
             <div className="room-code-panel">
               <p>课堂码</p>
@@ -378,7 +464,7 @@ export default function App() {
 
       {view === "monitor" && snapshot ? (
         <section className="teacher-page">
-          <Header snapshot={snapshot} onEndLesson={endLesson} />
+          <Header snapshot={snapshot} onEndLesson={endLesson} onBack={() => setView("wait")} />
           <StudentGrid snapshot={snapshot} onOpenStudent={openStudent} />
         </section>
       ) : null}
@@ -404,11 +490,27 @@ export default function App() {
               <Metric label="用时" value={formatDuration(focusedStudent.state)} />
               <Metric label="最后操作" value={describeOperationEvent(focusedStudent.lastEvent)} />
               <Metric label="当前状态" value={focusedStudent.result ? "已完成" : focusedStudent.online ? "进行中" : "离线"} />
-              <div className="analysis-actions">
-                <button type="button" onClick={startReplay} disabled={replaying}>回放过程</button>
-                <button type="button" onClick={stopReplay} disabled={!replaying && replayEvents.length === 0}>停止回放</button>
-              </div>
-              {replayEvents.length > 0 ? <p className="replay-line">回放进度 {Math.min(replayIndex, replayEvents.length)}/{replayEvents.length}</p> : null}
+              <ReplayControls
+                events={replayEvents}
+                index={replayIndex}
+                isPlaying={replaying}
+                speed={replaySpeed}
+                config={snapshot.activityConfig}
+                taskRange={replayTaskRange}
+                onLoad={startReplay}
+                onTogglePlay={togglePlay}
+                onStop={stopReplay}
+                onStep={stepReplay}
+                onSeek={seekReplay}
+                onSpeedChange={setReplaySpeed}
+                onSelectTask={(range) => {
+                  setReplayTaskRange(range);
+                  if (range) {
+                    seekReplay(range.start);
+                    setReplaying(true);
+                  }
+                }}
+              />
             </aside>
           </div>
         </section>
@@ -437,12 +539,17 @@ export default function App() {
   );
 }
 
-function Header({ snapshot, onEndLesson }: { snapshot: LessonSnapshot; onEndLesson: () => void }) {
+function Header({ snapshot, onEndLesson, onBack }: { snapshot: LessonSnapshot; onEndLesson: () => void; onBack?: () => void }) {
   return (
     <header className="teacher-header">
-      <div>
-        <p className="eyebrow">课堂码 {snapshot.lesson.roomCode}</p>
-        <h1>{snapshot.lesson.title}</h1>
+      <div className="header-lead">
+        {onBack ? (
+          <button type="button" className="header-back" onClick={onBack} aria-label="返回上一步">← 返回</button>
+        ) : null}
+        <div>
+          <p className="eyebrow">课堂码 {snapshot.lesson.roomCode}</p>
+          <h1>{snapshot.lesson.title}</h1>
+        </div>
       </div>
       <div className="header-actions">
         <span className={`lesson-status lesson-status--${snapshot.lesson.status}`}>{statusLabel(snapshot.lesson.status)}</span>
@@ -585,6 +692,21 @@ function buildLessonTitle(className: string, activity: ActivityOption | null) {
 }
 
 function buildActivityConfigFromPreparedActivity(activity: DesignedActivity): ActivityConfig {
+  // 安全路线游戏：从设计器的 safeRoute 规则直接构建配置
+  if (activity.rule.logicType === "safe_route") {
+    const tasks = activity.rule.safeRoute?.tasks ?? DEFAULT_SAFE_ROUTE_ACTIVITY.tasks;
+    return {
+      activityId: activity.id,
+      type: "safe_route",
+      title: activity.title || DEFAULT_SAFE_ROUTE_ACTIVITY.title,
+      description: activity.description || DEFAULT_SAFE_ROUTE_ACTIVITY.description,
+      tasks,
+      successFeedback: activity.successFeedback,
+      failureFeedback: activity.failureFeedback
+    } satisfies SafeRouteActivityConfig;
+  }
+
+  // 分类游戏（默认）
   const targetNames = activity.rule.classify?.level1Targets?.filter(Boolean) ?? [];
   const targetSource = targetNames.length > 0 ? targetNames : DEFAULT_CLASSIFY_ACTIVITY.targets.map((target) => target.name);
   const targets = targetSource.map((name, index) => ({
@@ -602,6 +724,8 @@ function buildActivityConfigFromPreparedActivity(activity: DesignedActivity): Ac
     title: activity.title || DEFAULT_CLASSIFY_ACTIVITY.title,
     description: activity.description || DEFAULT_CLASSIFY_ACTIVITY.description,
     targets,
+    successFeedback: activity.successFeedback,
+    failureFeedback: activity.failureFeedback,
     items: DEFAULT_CLASSIFY_ACTIVITY.items.map((item) => ({
       ...item,
       correctTargetId: targetIdByDefaultId.get(item.correctTargetId) ?? targets[0]?.id ?? item.correctTargetId
@@ -628,7 +752,7 @@ function buildActivityOptions(savedActivities: DesignedActivity[]): ActivityOpti
   ];
 
   const preparedOptions = savedActivities
-    .filter((activity) => activity.rule.logicType === "classify")
+    .filter((activity) => activity.rule.logicType === "classify" || activity.rule.logicType === "safe_route")
     .map((activity) => ({
       id: activity.id,
       title: activity.title,
@@ -652,4 +776,281 @@ function slugifyTargetId(name: string, index: number) {
 function pickTargetColor(index: number) {
   const colors = ["#18a058", "#f08c00", "#4c6ef5", "#d9480f"];
   return colors[index % colors.length];
+}
+
+
+interface ReplayMarker {
+  index: number;
+  taskIndex: number;
+  taskTitle: string;
+  kind: "task_start" | "check_ok" | "check_fail" | "submit";
+  label: string;
+}
+
+function buildReplayMarkers(
+  events: OperationEvent[],
+  config: ActivityConfig
+): ReplayMarker[] {
+  const markers: ReplayMarker[] = [];
+  if (config.type !== "safe_route") return markers;
+  const tasks = config.tasks;
+  const taskById = new Map(tasks.map((t, i) => [t.id, { task: t, index: i }]));
+
+  // 给每个任务一个起点 marker（第一次看到该 taskId 的事件）
+  const seenTask = new Set<string>();
+  events.forEach((event, i) => {
+    const taskId = (event as { taskId?: string }).taskId;
+    if (taskId && !seenTask.has(taskId)) {
+      seenTask.add(taskId);
+      const meta = taskById.get(taskId);
+      if (meta) {
+        markers.push({
+          index: i,
+          taskIndex: meta.index,
+          taskTitle: meta.task.sceneTitle,
+          kind: "task_start",
+          label: `第${meta.index + 1}关 · ${meta.task.characterName}`
+        });
+      }
+    }
+  });
+
+  // 模拟应用 events，在 route_check 后判定 isCorrect 是否变化
+  events.forEach((event, i) => {
+    if (event.eventType !== "route_check") return;
+    const taskId = (event as { taskId?: string }).taskId;
+    if (!taskId) return;
+    let s: StudentGameState | null = null;
+    for (let k = 0; k <= i; k++) {
+      const ev = events[k];
+      s = applyOperationEvent(
+        s ?? createInitialState(config, "preview", ev.timestamp),
+        ev,
+        config
+      );
+    }
+    const taskState = (s as { tasks?: Record<string, { isSolved?: boolean; isCorrect?: boolean | null }> })?.tasks?.[taskId];
+    if (!taskState) return;
+    const meta = taskById.get(taskId);
+    if (!meta) return;
+    if (taskState.isSolved || taskState.isCorrect === true) {
+      markers.push({
+        index: i,
+        taskIndex: meta.index,
+        taskTitle: meta.task.sceneTitle,
+        kind: "check_ok",
+        label: `第${meta.index + 1}关 · 正确`
+      });
+    } else if (taskState.isCorrect === false) {
+      markers.push({
+        index: i,
+        taskIndex: meta.index,
+        taskTitle: meta.task.sceneTitle,
+        kind: "check_fail",
+        label: `第${meta.index + 1}关 · 错误`
+      });
+    }
+  });
+
+  // 提交事件
+  events.forEach((event, i) => {
+    if (event.eventType === "submit") {
+      markers.push({
+        index: i,
+        taskIndex: -1,
+        taskTitle: "提交",
+        kind: "submit",
+        label: "提交"
+      });
+    }
+  });
+
+  markers.sort((a, b) => a.index - b.index);
+  return markers;
+}
+
+const REPLAY_SPEEDS = [0.1, 0.5, 1, 2, 4];
+
+interface ReplayControlsProps {
+  events: OperationEvent[];
+  index: number;
+  isPlaying: boolean;
+  speed: number;
+  config: ActivityConfig;
+  taskRange: { taskIndex: number; start: number; end: number } | null;
+  onLoad: () => void;
+  onTogglePlay: () => void;
+  onStop: () => void;
+  onStep: (delta: number) => void;
+  onSeek: (index: number) => void;
+  onSpeedChange: (speed: number) => void;
+  onSelectTask: (range: { taskIndex: number; start: number; end: number } | null) => void;
+}
+
+function ReplayControls({
+  events,
+  index,
+  isPlaying,
+  speed,
+  config,
+  taskRange,
+  onLoad,
+  onTogglePlay,
+  onStop,
+  onStep,
+  onSeek,
+  onSpeedChange,
+  onSelectTask
+}: ReplayControlsProps) {
+  const markers = useMemo(() => buildReplayMarkers(events, config), [events, config]);
+  const total = events.length;
+  const hasReplay = total > 0;
+
+  if (!hasReplay) {
+    return (
+      <div className="replay-controls replay-controls--empty">
+        <button type="button" className="replay-load-btn" onClick={onLoad}>
+          <span aria-hidden>▶</span> 加载回放
+        </button>
+        <p className="replay-hint">查看孩子完整作答过程，可暂停 / 倍速 / 跳转关卡</p>
+      </div>
+    );
+  }
+
+  const taskOptions: { taskIndex: number; label: string; markers: ReplayMarker[] }[] = [];
+  if (config.type === "safe_route") {
+    config.tasks.forEach((task, i) => {
+      const taskMarkers = markers.filter((m) => m.taskIndex === i);
+      taskOptions.push({
+        taskIndex: i,
+        label: `第${i + 1}关 · ${task.characterName}`,
+        markers: taskMarkers
+      });
+    });
+  }
+
+  return (
+    <div className="replay-controls">
+      {/* 关卡选择：选了哪关就只在该关回放范围 */}
+      {taskOptions.length > 0 ? (
+        <div className="replay-tasks">
+          <button
+            type="button"
+            className={`replay-task-btn ${taskRange === null ? "is-active" : ""}`}
+            onClick={() => onSelectTask(null)}
+            title="回放全部"
+          >
+            全部
+          </button>
+          {taskOptions.map((opt) => {
+            const startMarker = opt.markers.find((m) => m.kind === "task_start");
+            // 计算关卡范围：[start, nextTaskStart 或 events 末尾]
+            const nextStartMarker = taskOptions
+              .slice(opt.taskIndex + 1)
+              .map((next) => next.markers.find((m) => m.kind === "task_start"))
+              .find(Boolean);
+            const range = startMarker
+              ? {
+                  taskIndex: opt.taskIndex,
+                  start: startMarker.index,
+                  end: nextStartMarker ? nextStartMarker.index : events.length
+                }
+              : null;
+            const isActive = range !== null && taskRange?.taskIndex === opt.taskIndex;
+            return (
+              <button
+                key={opt.taskIndex}
+                type="button"
+                className={`replay-task-btn ${isActive ? "is-active" : ""}`}
+                disabled={!range}
+                onClick={() => range && onSelectTask(range)}
+                title={`只回放${opt.label}`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* 进度条 + 标记点 */}
+      <div className="replay-track-wrap">
+        <input
+          type="range"
+          className="replay-track"
+          min={taskRange ? taskRange.start : 0}
+          max={taskRange ? taskRange.end : total}
+          step={1}
+          value={index}
+          onChange={(e) => onSeek(Number(e.target.value))}
+        />
+        {/* 标记点叠加层 */}
+        <div className="replay-markers">
+          {markers.map((m, i) => {
+            const left = total > 0 ? `${(m.index / total) * 100}%` : "0%";
+            return (
+              <button
+                key={`${m.index}-${i}`}
+                type="button"
+                className={`replay-marker replay-marker--${m.kind}`}
+                style={{ left }}
+                onClick={() => onSeek(m.index)}
+                title={m.label}
+                aria-label={m.label}
+              >
+                <span aria-hidden>
+                  {m.kind === "check_ok" ? "✓" : m.kind === "check_fail" ? "✗" : m.kind === "submit" ? "🎯" : "·"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 进度文本 */}
+      <div className="replay-progress-text">
+        <span>{index} / {total}</span>
+        {markers.length > 0 ? (
+          <span className="replay-legend">
+            <span className="replay-legend__ok">✓ {markers.filter((m) => m.kind === "check_ok").length}</span>
+            <span className="replay-legend__fail">✗ {markers.filter((m) => m.kind === "check_fail").length}</span>
+          </span>
+        ) : null}
+      </div>
+
+      {/* 控制按钮 */}
+      <div className="replay-buttons">
+        <button type="button" className="replay-btn" onClick={() => onSeek(0)} title="回到开头" aria-label="回到开头">
+          <span aria-hidden>⏮</span>
+        </button>
+        <button type="button" className="replay-btn" onClick={() => onStep(-1)} title="上一步" aria-label="上一步">
+          <span aria-hidden>◀</span>
+        </button>
+        <button type="button" className="replay-btn replay-btn--play" onClick={onTogglePlay} title={isPlaying ? "暂停" : "播放"} aria-label={isPlaying ? "暂停" : "播放"}>
+          <span aria-hidden>{isPlaying ? "⏸" : "▶"}</span>
+        </button>
+        <button type="button" className="replay-btn" onClick={() => onStep(1)} title="下一步" aria-label="下一步">
+          <span aria-hidden>▶</span>
+        </button>
+        <button type="button" className="replay-btn" onClick={() => onSeek(total)} title="跳到结尾" aria-label="跳到结尾">
+          <span aria-hidden>⏭</span>
+        </button>
+        <div className="replay-speed">
+          {REPLAY_SPEEDS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              className={`replay-speed-btn ${s === speed ? "is-active" : ""}`}
+              onClick={() => onSpeedChange(s)}
+            >
+              {s}x
+            </button>
+          ))}
+        </div>
+        <button type="button" className="replay-btn replay-btn--stop" onClick={onStop} title="结束回放" aria-label="结束回放">
+          <span aria-hidden>⏹</span>
+        </button>
+      </div>
+    </div>
+  );
 }

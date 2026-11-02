@@ -69,7 +69,12 @@ export interface GameItem {
   initialYRatio?: number;
 }
 
-export interface ClassifyActivityConfig {
+export interface ActivityFeedbackConfig {
+  successFeedback?: FeedbackConfig;
+  failureFeedback?: FeedbackConfig;
+}
+
+export interface ClassifyActivityConfig extends ActivityFeedbackConfig {
   activityId: ActivityId;
   type: "classify";
   title: string;
@@ -96,6 +101,10 @@ export interface SafeRouteTask {
   sceneTitle: string;
   prompt: string;
   characterName: string;
+  /** 角色图片 URL（base64 dataURL 或 http URL）。未设置时降级用 emoji。 */
+  characterImageSrc?: string;
+  /** 地图背景图片 URL。未设置时显示默认棋盘格样式。 */
+  mapBackgroundSrc?: string;
   startLabel: string;
   layout: string[];
   start: GridPoint;
@@ -103,7 +112,7 @@ export interface SafeRouteTask {
   shortestPath: Direction[];
 }
 
-export interface SafeRouteActivityConfig {
+export interface SafeRouteActivityConfig extends ActivityFeedbackConfig {
   activityId: ActivityId;
   type: "safe_route";
   title: string;
@@ -203,12 +212,25 @@ export interface FeedbackConfig {
   audioName?: string;
 }
 
+export interface ClassifyGameItemDef {
+  id: string;
+  name: string;
+  /** 道具图片 URL（base64 dataURL 或 http URL）。未设置时降级用内置 SVG 图形。 */
+  imageSrc?: string;
+  /** 所属一级分类名称（对应 level1Targets 里的值） */
+  targetName: string;
+}
+
 export interface ClassifyRuleConfig {
   level1Targets: string[];
   level2Targets: Record<string, string[]>;
   allowSecondLevel: boolean;
   successStyle: FeedbackStyle;
   failureStyle: FeedbackStyle;
+  /** 自定义道具列表（名称 + 图片 + 分类）。为空时自动根据 level1Targets 生成默认道具。 */
+  items?: ClassifyGameItemDef[];
+  /** 分类游戏背景图片 URL */
+  backgroundImageSrc?: string;
 }
 
 export interface Arithmetic10RuleConfig {
@@ -218,10 +240,15 @@ export interface Arithmetic10RuleConfig {
   answerMode: "click" | "drag";
 }
 
+export interface SafeRouteRuleConfig {
+  tasks: SafeRouteTask[];
+}
+
 export interface DesignedActivityRuleConfig {
   logicType: DesignedActivityLogicType;
   classify?: ClassifyRuleConfig;
   arithmetic10?: Arithmetic10RuleConfig;
+  safeRoute?: SafeRouteRuleConfig;
 }
 
 export interface DesignedActivity {
