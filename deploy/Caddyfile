@@ -19,7 +19,7 @@
 }
 
 # 受全球信任的自动 HTTPS（免费 Let's Encrypt 证书，安卓 WebView / 浏览器零告警）
-38-76-215-223.sslip.io {
+huaban.huluidc.com, 38-76-215-223.sslip.io {
 	import territory_routes
 }
 
