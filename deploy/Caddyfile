@@ -1,29 +1,33 @@
 (territory_routes) {
-	@api path /socket.io/* /territory/* /health
-	handle @api {
+	handle /socket.io/* {
 		reverse_proxy api-server:4000
 	}
-
+	handle /territory/* {
+		reverse_proxy api-server:4000
+	}
+	handle /health {
+		reverse_proxy api-server:4000
+	}
 	handle_path /api/* {
 		reverse_proxy api-server:4000
 	}
-
 	redir /kid /kid/ 308
 	handle_path /kid/* {
 		reverse_proxy student-web:80
 	}
-
 	handle {
 		reverse_proxy teacher-web:80
 	}
 }
 
-# 受全球信任的自动 HTTPS（免费 Let's Encrypt 证书，安卓 WebView / 浏览器零告警）
-huaban.huluidc.com, 38-76-215-223.sslip.io {
+huaban.huluidc.com {
 	import territory_routes
 }
 
-# 兜底 HTTP（通过纯 IP 访问时直接可用）
+38-76-215-223.sslip.io {
+	import territory_routes
+}
+
 :80 {
 	import territory_routes
 }
