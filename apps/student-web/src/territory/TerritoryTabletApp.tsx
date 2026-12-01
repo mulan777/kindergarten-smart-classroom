@@ -4,6 +4,7 @@ import {
   findKid,
   tabletVoiceKey,
   type KidAction,
+  type SideIndex,
   type TabletLockInfo,
   type TabletView
 } from "@smart-classroom/territory-core";
@@ -67,6 +68,8 @@ export default function TerritoryTabletApp() {
   const [tabletLocks, setTabletLocks] = useState<Record<number, TabletLockInfo>>({});
   const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [view, setView] = useState<TabletView | null>(null);
+  const [serverTimeOffset, setServerTimeOffset] = useState<number>(0);
+  const [localCheckIn, setLocalCheckIn] = useState<[boolean, boolean]>([false, false]);
   const [connected, setConnected] = useState(false);
   const [soundUnlocked, setSoundUnlocked] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -75,10 +78,10 @@ export default function TerritoryTabletApp() {
   const tabletRef = useRef<number | null>(tablet);
   tabletRef.current = tablet;
   const lastStage = useRef<string>("");
-  const lastLotteryAnnounced = useRef<string>("");
+  const lastLotterySig = useRef<string>("");
   const forceHoldTimer = useRef<number | null>(null);
+  const switchHoldTimer = useRef<number | null>(null);
 
-  // 常亮唤醒锁
   useEffect(() => {
     let lock: { release?: () => Promise<void> } | null = null;
     const requestWake = async () => {
@@ -105,7 +108,6 @@ export default function TerritoryTabletApp() {
     };
   }, []);
 
-  // 常驻单连接 Socket（选号页即可实时看到哪些平板已被别的设备占用！）
   useEffect(() => {
     const socket = io(`${getApiBase()}/territory`, {
       transports: ["websocket", "polling"],
@@ -114,6 +116,16 @@ export default function TerritoryTabletApp() {
       reconnectionDelayMax: 3500
     });
     socketRef.current = socket;
+
+    const applyView = (next: TabletView) => {
+      setView(next);
+      if (typeof next.serverTime === "number") {
+        setServerTimeOffset(next.serverTime - Date.now());
+      }
+      if (next.lotteryPair) {
+        setLocalCheckIn(next.lotteryPair.checkedIn ?? [false, false]);
+      }
+    };
 
     const tryAutoRejoin = () => {
       socket.emit("tablet:watch_locks", {}, (res: { tabletLocks?: Record<number, TabletLockInfo> }) => {
@@ -133,10 +145,9 @@ export default function TerritoryTabletApp() {
           }) => {
             if (res?.tabletLocks) setTabletLocks(res.tabletLocks);
             if (res?.ok && res.view) {
-              setView(res.view);
+              applyView(res.view);
               setLockNotice(null);
             } else if (res?.code === "TABLET_OCCUPIED") {
-              // 该编号已被其他在线设备占用，自动退回选号页避免撞号！
               setPickingTablet(true);
               setTablet(null);
               try {
@@ -160,7 +171,7 @@ export default function TerritoryTabletApp() {
       setTabletLocks(locks);
     });
     socket.on("server:tablet_view", (next: TabletView) => {
-      setView(next);
+      applyView(next);
     });
     socket.on("server:tablet_kicked", (payload: { tablet: number; reason?: string }) => {
       setTablet(null);
@@ -181,18 +192,20 @@ export default function TerritoryTabletApp() {
     };
   }, [deviceId]);
 
-  // 环节与抽签语音播报
   useEffect(() => {
     if (!view) return;
     if (view.stage !== lastStage.current) {
       lastStage.current = view.stage;
       if (view.stage === "demo") sound.speakKeys(["wait_teacher"]);
-      else if (view.stage === "review") sound.speakKeys(["review_start"]);
+      else if (view.stage === "review1" || view.stage === "review2" || view.stage === "review") {
+        sound.speakKeys(["review_start"]);
+      }
     }
     if (view.stage === "lottery" && view.lotteryPair) {
       const sig = `${view.lessonId}:${view.lotteryPair.kidIds.join("-")}`;
-      if (sig !== lastLotteryAnnounced.current) {
-        lastLotteryAnnounced.current = sig;
+      if (sig !== lastLotterySig.current) {
+        lastLotterySig.current = sig;
+        setLocalCheckIn(view.lotteryPair.checkedIn ?? [false, false]);
         const k0 = findKid(view, view.lotteryPair.kidIds[0]);
         const k1 = findKid(view, view.lotteryPair.kidIds[1]);
         const tk = tabletVoiceKey(view.tablet);
@@ -252,10 +265,19 @@ export default function TerritoryTabletApp() {
     );
   }
 
-  function openTabletPicker() {
-    setLockNotice(null);
-    setPickingTablet(true);
-    socketRef.current?.emit("tablet:watch_locks");
+  // 所有页面统一需老师长按左上角 2.8 秒才打开换号界面，彻底防止孩子误触改掉 1-8 号！
+  function startHoldOpenPicker() {
+    switchHoldTimer.current = window.setTimeout(() => {
+      setLockNotice(null);
+      setPickingTablet(true);
+      socketRef.current?.emit("tablet:watch_locks");
+    }, 2800);
+  }
+  function cancelHoldOpenPicker() {
+    if (switchHoldTimer.current != null) {
+      window.clearTimeout(switchHoldTimer.current);
+      switchHoldTimer.current = null;
+    }
   }
 
   function releaseAndSwitch() {
@@ -270,20 +292,34 @@ export default function TerritoryTabletApp() {
     setPickingTablet(true);
   }
 
-  function sendAction(action: KidAction, onRejected?: (err: string) => void) {
-    if (tablet == null || !socketRef.current) return;
+  function sendAction(action: KidAction, onDone?: (ok: boolean, err?: string, latestView?: TabletView) => void) {
+    if (tablet == null || !socketRef.current) {
+      onDone?.(false, "未连接服务器");
+      return;
+    }
     setSoundUnlocked(true);
     socketRef.current.emit(
       "tablet:action",
       { tablet, action },
       (res: { ok?: boolean; view?: TabletView; error?: string }) => {
         if (res?.view) setView(res.view);
-        if (res && !res.ok && res.error) {
-          sound.sfxGentleOops();
-          onRejected?.(res.error);
+        if (res && !res.ok) {
+          onDone?.(false, res.error, res.view);
+        } else {
+          onDone?.(true, undefined, res?.view);
         }
       }
     );
+  }
+
+  function sendLotteryCheckIn(side: SideIndex) {
+    sound.unlock();
+    setSoundUnlocked(true);
+    sound.sfxFanfare();
+    setLocalCheckIn((prev) => (side === 0 ? [true, prev[1]] : [prev[0], true]));
+    if (tablet != null && socketRef.current) {
+      socketRef.current.emit("tablet:lottery_checkin", { tablet, side, checked: true });
+    }
   }
 
   function toggleMute() {
@@ -292,7 +328,7 @@ export default function TerritoryTabletApp() {
     sound.setMuted(next);
   }
 
-  // === 平板编号选择页（带实时设备占用防撞锁！） ===
+  // === 1–8 号平板设置页（仅供老师课前设定一次，带实时占用锁） ===
   if (pickingTablet || tablet == null) {
     return (
       <div className="t-splash-root" onPointerDown={() => sound.unlock()}>
@@ -300,8 +336,8 @@ export default function TerritoryTabletApp() {
           <div className="t-splash-heroes">
             <HedgehogSvg role="paipai" size={70} />
             <div>
-              <h1>第16课《占地盘》</h1>
-              <p>请选择本台平板的编号（已被其他平板选中的编号会自动锁定防撞）</p>
+              <h1>第16课《占地盘》平板编号设置</h1>
+              <p>课前依次为 8 台平板选定 1–8 号（设定后自动锁定，课中需长按左上角 3 秒才能修改）</p>
             </div>
             <HedgehogSvg role="maimai" size={70} />
           </div>
@@ -323,7 +359,7 @@ export default function TerritoryTabletApp() {
                   onPointerDown={() => {
                     if (!occupiedByOther) return;
                     forceHoldTimer.current = window.setTimeout(() => {
-                      if (window.confirm(`【老师操作】确定强制由本台设备接管 ${n} 号平板吗？原平板将自动退回选号页。`)) {
+                      if (window.confirm(`【老师操作】确定由本机接管 ${n} 号平板吗？原平板将自动退回选号页。`)) {
                         claimTablet(n, true);
                       }
                     }, 1600);
@@ -343,17 +379,15 @@ export default function TerritoryTabletApp() {
                   onClick={() => {
                     if (occupiedByOther) {
                       sound.sfxGentleOops();
-                      setLockNotice(`${n}号平板正在使用中（老师如需更换备用机，可长按该按钮 2 秒接管）`);
+                      setLockNotice(`${n}号平板已被占用（如需替换备用机，长按此按钮 2 秒接管）`);
                       return;
                     }
                     claimTablet(n, false);
                   }}
                 >
-                  <span className="num">
-                    {occupiedByOther ? `🔒 ${n}` : n}
-                  </span>
+                  <span className="num">{occupiedByOther ? `🔒 ${n}` : n}</span>
                   <span className="lbl">
-                    {occupiedByOther ? "使用中(已锁)" : isMine ? "本机当前编号" : "号平板 · 可选"}
+                    {occupiedByOther ? "已占用" : isMine ? "本机当前编号" : "号平板 · 可选"}
                   </span>
                   {names && <span className="sub-names">{names}</span>}
                 </button>
@@ -368,7 +402,7 @@ export default function TerritoryTabletApp() {
                   返回 {tablet} 号平板
                 </button>
                 <button type="button" className="t-mini-btn warn" onClick={releaseAndSwitch}>
-                  解绑本机编号
+                  解除本机编号绑定
                 </button>
               </>
             )}
@@ -378,32 +412,45 @@ export default function TerritoryTabletApp() {
     );
   }
 
-  // === 第一局 / 第二局：左右并坐 3D 真实教具桌面 ===
+  // === 第一局 / 第二局对局桌面 ===
   if (view && (view.stage === "game1" || view.stage === "game2") && view.match) {
     return (
       <TerritoryBoard
         match={view.match}
         kids={view.kids}
         seatBindings={view.seatBindings}
+        timer={view.timer}
+        serverTimeOffset={serverTimeOffset}
         connected={connected}
         muted={muted}
         onToggleMute={toggleMute}
         onAction={sendAction}
-        onSwitchTablet={openTabletPicker}
+        onHoldSwitchStart={startHoldOpenPicker}
+        onHoldSwitchCancel={cancelHoldOpenPicker}
       />
     );
   }
 
-  // === 抽签揭晓页：左右并排正向展示本平板两位新搭档（无 180° 倒置！） ===
+  // === 环节 ⑤：3D 抽签揭晓 + 左右双人现场签到页（签到后老师一点开始直接进 3D 转盘棋盘！） ===
   if (view?.stage === "lottery" && view.lotteryPair) {
     const k0 = findKid(view, view.lotteryPair.kidIds[0]);
     const k1 = findKid(view, view.lotteryPair.kidIds[1]);
+    const c0 = localCheckIn[0] || view.lotteryPair.checkedIn?.[0];
+    const c1 = localCheckIn[1] || view.lotteryPair.checkedIn?.[1];
+
     return (
       <div className="t-sidebyside-lottery" onPointerDown={() => sound.unlock()}>
         <div className="t-top-bar">
-          <button type="button" className="t-tablet-pill" onClick={openTabletPicker}>
+          <button
+            type="button"
+            className="t-tablet-pill"
+            onPointerDown={startHoldOpenPicker}
+            onPointerUp={cancelHoldOpenPicker}
+            onPointerLeave={cancelHoldOpenPicker}
+            title="老师长按 3 秒可切换平板编号"
+          >
             <span className={`t-dot ${connected ? "on" : "off"}`} />
-            🎡 {tablet}号平板 · 第二局新搭档（1–7 数字转盘）
+            🎡 {tablet}号平板 · 挑战 7 以内大转盘
           </button>
           <button type="button" className="t-tablet-pill" onClick={toggleMute}>
             {muted ? "🔇 已静音" : "🔊 语音已开"}
@@ -411,41 +458,53 @@ export default function TerritoryTabletApp() {
         </div>
 
         <div className="t-lottery-columns">
-          <div className="t-lottery-seat-card left-red">
+          <div className={`t-lottery-seat-card left-red ${c0 ? "checked" : ""}`}>
             <div className="seat-tag red">👈 左边座位 · 红钉派派</div>
             <span className="t-preassign-emoji" style={{ background: k0?.color ?? "#ffe4e6" }}>
               {k0?.animal ?? "🙂"}
             </span>
             <div className="t-preassign-name">{k0?.name ?? "小朋友"}</div>
-            <div className="t-lottery-sub">请坐到 {tablet} 号平板左边！</div>
+            {c0 ? (
+              <div className="t-checkin-ok">✅ 已签到就位！等好朋友和老师开始</div>
+            ) : (
+              <button type="button" className="t-big-btn primary t-checkin-btn" onClick={() => sendLotteryCheckIn(0)}>
+                👋 我到啦！点我签到
+              </button>
+            )}
           </div>
 
           <div className="t-lottery-vs">🤝</div>
 
-          <div className="t-lottery-seat-card right-yellow">
+          <div className={`t-lottery-seat-card right-yellow ${c1 ? "checked" : ""}`}>
             <div className="seat-tag yellow">右边座位 · 黄钉麦麦 👉</div>
             <span className="t-preassign-emoji" style={{ background: k1?.color ?? "#fef3c7" }}>
               {k1?.animal ?? "🙂"}
             </span>
             <div className="t-preassign-name">{k1?.name ?? "小朋友"}</div>
-            <div className="t-lottery-sub">请坐到 {tablet} 号平板右边！</div>
+            {c1 ? (
+              <div className="t-checkin-ok">✅ 已签到就位！等好朋友和老师开始</div>
+            ) : (
+              <button type="button" className="t-big-btn primary t-checkin-btn" onClick={() => sendLotteryCheckIn(1)}>
+                👋 我到啦！点我签到
+              </button>
+            )}
           </div>
         </div>
       </div>
     );
   }
 
-  // === 等待 / 集体演示 / 交流评价页 ===
+  // === 开场 / 示范 / 一局回放 / 二局回放 / 总结升华 等待大屏页 ===
   const stageText =
-    !view || view.stage === "lobby"
-      ? "准备上课啦！两个好朋友一左一右坐好，看大屏幕 👀"
+    !view || view.stage === "lobby" || view.stage === "intro"
+      ? "森林果园故事开始啦！请看大屏幕，听派派和麦麦的故事 🌟"
       : view.stage === "demo"
-        ? "请看大屏幕，老师和小朋友正在演示《占地盘》哦 🦔"
+        ? "请看大屏幕，老师和小嘉宾正在示范《占地盘》怎么玩 🦔"
         : view.stage === "lottery"
-          ? "大屏幕正在 3D 抽签，马上揭晓新搭档 🎡"
-          : view.stage === "review"
-            ? "请放下平板，一起看大屏幕回放和交流吧 🏆"
-            : "今天合作得真棒，下课啦 🌟";
+          ? "大屏幕正在 3D 随机抽签，看看你的新搭档是谁 🎡"
+          : view.stage === "review1" || view.stage === "review2" || view.stage === "review"
+            ? "请回到座位坐好，一起看大屏幕回放我们的棋盘吧 🏆"
+            : "太棒啦！请看大屏幕，一起领取森林合作勋章 🌈";
 
   return (
     <div
@@ -456,9 +515,16 @@ export default function TerritoryTabletApp() {
       }}
     >
       <div className="t-top-bar">
-        <button type="button" className="t-tablet-pill" onClick={openTabletPicker}>
+        <button
+          type="button"
+          className="t-tablet-pill"
+          onPointerDown={startHoldOpenPicker}
+          onPointerUp={cancelHoldOpenPicker}
+          onPointerLeave={cancelHoldOpenPicker}
+          title="老师长按 3 秒可切换平板编号"
+        >
           <span className={`t-dot ${connected ? "on" : "off"}`} />
-          {tablet}号平板 {connected ? "已连上" : "连接中…"}（点此换号）
+          {tablet}号平板 {connected ? "已就绪" : "连接中…"}
         </button>
         <button type="button" className="t-tablet-pill" onClick={toggleMute}>
           {muted ? "🔇 已静音" : "🔊 语音已开"}

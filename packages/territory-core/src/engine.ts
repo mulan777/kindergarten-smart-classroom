@@ -428,6 +428,10 @@ export function replayBoardAt(match: MatchState, step: number): ReplayBoardSnaps
       if (ev.to.zone === "dish") dishCount[s] = Math.min(pegs, dishCount[s] + 1);
       else if (ev.to.zone === "stick") stickSlots[s][ev.to.index] = true;
       else if (ev.to.zone === "hole") holes[s][ev.to.index] = true;
+
+      const remHoles = Math.max(0, pegs - countTrue(holes[s]));
+      const cap = Math.max(remHoles, match.config.maxRoll);
+      dishCount[s] = Math.max(0, cap - countTrue(stickSlots[s]));
     }
   }
 
@@ -489,11 +493,21 @@ function returnAllStickToDish(state: MatchState, now: number) {
   }
 }
 
+function refreshDishSupply(state: MatchState) {
+  for (const sIdx of [0, 1] as SideIndex[]) {
+    const s = state.sides[sIdx];
+    const remainingHoles = Math.max(0, state.config.pegsPerSide - plantedOf(s));
+    const capacity = Math.max(remainingHoles, state.config.maxRoll);
+    s.dishCount = Math.max(0, capacity - stickOf(s));
+  }
+}
+
 function checkAutoFinish(state: MatchState, now: number) {
   const full0 = plantedOf(state.sides[0]) >= state.config.pegsPerSide;
   const full1 = plantedOf(state.sides[1]) >= state.config.pegsPerSide;
-  const stickEmpty = stickOf(state.sides[0]) === 0 && stickOf(state.sides[1]) === 0;
-  if ((full0 || full1) && stickEmpty) {
+  if (full0 || full1) {
+    returnAllStickToDish(state, now);
+    refreshDishSupply(state);
     state.phase = "finished";
     state.endedBy = "pegs";
     state.winner = territoryWinner(state);
@@ -635,6 +649,7 @@ export function reduceMatch(prev: MatchState, action: MatchAction, ctx: ReduceCo
         to: resolvedTo
       });
 
+      refreshDishSupply(state);
       syncDerivedAnalysis(state, now);
       checkAutoFinish(state, now);
       break;

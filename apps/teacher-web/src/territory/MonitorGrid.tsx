@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   findKid,
   plantedOf,
   replayBoardAt,
+  type ClassroomTimer,
   type GridEvent,
   type Kid,
   type LessonState,
@@ -10,7 +11,8 @@ import {
   type MatchPhase,
   type MatchState,
   type TabletLockInfo,
-  type TeacherMatchAction
+  type TeacherMatchAction,
+  type TeacherTimerAction
 } from "@smart-classroom/territory-core";
 import { BoardMiniPreview } from "./BoardMiniPreview";
 import { TactileBoard3D } from "./TactileBoard3D";
@@ -18,11 +20,12 @@ import { teacherSound } from "./sound";
 
 interface MonitorGridProps {
   lesson: LessonState;
+  serverTimeOffset: number;
   onlineTablets: Record<number, boolean>;
   tabletLocks: Record<number, TabletLockInfo>;
+  onTimerAction: (action: TeacherTimerAction) => void;
   onMatchAction: (tablet: number, action: TeacherMatchAction) => void;
   onReleaseTablet: (tablet: number) => void;
-  onEndAll: () => void;
   onNextStage: () => void;
   nextStageLabel: string;
 }
@@ -41,6 +44,13 @@ const ALERT_LABEL: Record<MatchAlert["kind"], string> = {
   idle: "⏳ 久未操作"
 };
 
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
 export function describeGridEvent(ev: GridEvent | null, k0Name: string, k1Name: string): string {
   if (!ev) return "开局初始状态（插钉均在两侧木盘内）";
   if (ev.kind === "swap_colors") return "双方互换了红黄插钉颜色";
@@ -58,16 +68,41 @@ export function describeGridEvent(ev: GridEvent | null, k0Name: string, k1Name: 
 
 export function MonitorGrid({
   lesson,
+  serverTimeOffset,
   onlineTablets,
   tabletLocks,
+  onTimerAction,
   onMatchAction,
   onReleaseTablet,
-  onEndAll,
   onNextStage,
   nextStageLabel
 }: MonitorGridProps) {
   const [zoomTablet, setZoomTablet] = useState<number | null>(null);
+  const timer: ClassroomTimer = lesson.timer;
+  const [remSec, setRemSec] = useState<number>(timer.remainingSec);
+  const warned30Ref = useRef(false);
   const gameNo = lesson.currentGame ?? 1;
+
+  useEffect(() => {
+    const calc = () => {
+      if (timer.status === "running" && timer.endsAt != null) {
+        const nowSrv = Date.now() + serverTimeOffset;
+        const r = Math.max(0, Math.ceil((timer.endsAt - nowSrv) / 1000));
+        setRemSec(r);
+        if (r === 30 && !warned30Ref.current) {
+          warned30Ref.current = true;
+          teacherSound.sfxReveal();
+        }
+        if (r > 35) warned30Ref.current = false;
+      } else {
+        setRemSec(timer.remainingSec);
+      }
+    };
+    calc();
+    if (timer.status !== "running") return;
+    const id = window.setInterval(calc, 350);
+    return () => window.clearInterval(id);
+  }, [timer, serverTimeOffset]);
 
   const tablets = useMemo(() => {
     const arr: number[] = [];
@@ -86,25 +121,133 @@ export function MonitorGrid({
 
   return (
     <div className="th-monitor-wrap">
-      <div className="th-monitor-bar">
-        <div className="th-monitor-stats">
-          <span className="th-stat-badge">
-            {gameNo === 1 ? "🎲 第一局：3D 数字骰子 (1–6)" : "🎡 第二局：3D 数字转盘 (1–7)"} · 每方{lesson.pegsPerSide}颗
-          </span>
-          <span className="th-stat-badge">📱 在线平板：{onlineCount}/{lesson.tabletCount}</span>
-          <span className="th-stat-badge">✅ 已完成：{finishedCount}/{lesson.tabletCount}</span>
-          {helpCount > 0 && <span className="th-stat-badge warn">🙋 {helpCount} 组呼叫老师</span>}
+      {/* === 教师端置顶【控场倒计时与收屏控制台】 === */}
+      <div className="th-timer-console">
+        <div className="th-timer-left">
+          <div
+            className={`th-big-clock ${
+              timer.status === "ended"
+                ? "ended"
+                : timer.status === "running" && remSec <= 30
+                  ? "urgent"
+                  : timer.status === "running"
+                    ? "running"
+                    : ""
+            }`}
+          >
+            <span className="clk-ic">{timer.curtain === "timeup" ? "🔔" : timer.curtain === "paused" ? "⏸" : "⏱"}</span>
+            <span className="clk-val">{fmtClock(remSec)}</span>
+          </div>
+
+          <div className="th-timer-presets">
+            {[180, 300, 360, 480].map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                className={`th-preset-btn ${timer.durationSec === sec && timer.status === "idle" ? "active" : ""}`}
+                onClick={() => {
+                  teacherSound.unlock();
+                  onTimerAction({ type: "set_duration", durationSec: sec, autoStart: false });
+                }}
+              >
+                {sec / 60}分钟
+              </button>
+            ))}
+          </div>
+
+          <div className="th-timer-btns">
+            {timer.status === "idle" && (
+              <button
+                type="button"
+                className="th-btn-hero small"
+                onClick={() => {
+                  teacherSound.unlock();
+                  teacherSound.sfxReveal();
+                  onTimerAction({ type: "start" });
+                }}
+              >
+                ▶ 开始倒计时
+              </button>
+            )}
+
+            {timer.status === "running" && (
+              <>
+                <button
+                  type="button"
+                  className="th-chip active"
+                  onClick={() => onTimerAction({ type: "pause" })}
+                >
+                  ⏸ 暂停并锁平板
+                </button>
+                <button
+                  type="button"
+                  className="th-chip"
+                  onClick={() => onTimerAction({ type: "add_time", deltaSec: 60 })}
+                >
+                  +1分钟
+                </button>
+              </>
+            )}
+
+            {timer.status === "paused" && (
+              <>
+                <button
+                  type="button"
+                  className="th-btn-go"
+                  onClick={() => onTimerAction({ type: "resume" })}
+                >
+                  ▶ 继续计时解锁
+                </button>
+                <button
+                  type="button"
+                  className="th-chip"
+                  onClick={() => onTimerAction({ type: "add_time", deltaSec: 60 })}
+                >
+                  +1分钟
+                </button>
+              </>
+            )}
+
+            {timer.status === "ended" ? (
+              <>
+                <span className="th-curtain-badge">🔒 8台平板已收屏，孩子可回座位</span>
+                <button
+                  type="button"
+                  className="th-chip"
+                  onClick={() => onTimerAction({ type: "add_time", deltaSec: 60 })}
+                >
+                  🔓 再延长1分钟
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="th-chip danger"
+                onClick={() => {
+                  teacherSound.unlock();
+                  teacherSound.sfxFanfare();
+                  teacherSound.speakText("时间到啦！请小朋友们放下平板，回到小椅子上看大屏幕吧！");
+                  onTimerAction({ type: "timeup_curtain" });
+                }}
+              >
+                🔔 结束收屏 · 请孩子回座位
+              </button>
+            )}
+          </div>
         </div>
+
         <div className="th-monitor-actions">
-          <button type="button" className="th-chip danger" onClick={onEndAll}>
-            ⏹ 全体结束 · 进入比地盘
-          </button>
+          <span className="th-stat-badge">
+            {gameNo === 1 ? "🎲 一局(1-6)" : "🎡 二局(1-7)"} · 在线 {onlineCount}/{lesson.tabletCount} · 完成 {finishedCount}/{lesson.tabletCount}
+          </span>
+          {helpCount > 0 && <span className="th-stat-badge warn">🙋 {helpCount}组求助</span>}
           <button type="button" className="th-btn-go" onClick={onNextStage}>
             {nextStageLabel}
           </button>
         </div>
       </div>
 
+      {/* === 8 台平板真实 2×10 孔位实时镜像墙 === */}
       <div className="th-monitor-grid">
         {tablets.map((t) => {
           const m = lesson.matches[t] ?? null;
@@ -140,7 +283,7 @@ export function MonitorGrid({
                         onMatchAction(t, { type: "t_pin", pinned: !m.pinned });
                       }}
                     >
-                      {m.pinned ? "📌 已选交流" : "📌 选入交流"}
+                      {m.pinned ? "📌 已选点评" : "📌 选入点评"}
                     </button>
                   )}
                 </div>
@@ -158,7 +301,7 @@ export function MonitorGrid({
                 <span>
                   地盘 <b>{m ? plantedOf(m.sides[0]) : 0}</b> : <b>{m ? plantedOf(m.sides[1]) : 0}</b>
                 </span>
-                <span className="th-replay-hint">🎬 点开看 3D 实时 / 回放</span>
+                <span className="th-replay-hint">🎬 点开看 3D / 回放</span>
               </div>
             </div>
           );
@@ -219,7 +362,7 @@ function ZoomReplayModal({
         teacherSound.sfxPop((prev % 5) + 1);
         return prev + 1;
       });
-    }, 520);
+    }, 500);
     return () => window.clearInterval(timer);
   }, [playing, match.timeline.length]);
 
@@ -240,12 +383,7 @@ function ZoomReplayModal({
         </div>
         <div className="th-hud-group">
           {lockInfo?.online && (
-            <button
-              type="button"
-              className="th-chip"
-              title="如果学生端选错平板号，点此解除该平板设备绑定"
-              onClick={onReleaseTablet}
-            >
+            <button type="button" className="th-chip" onClick={onReleaseTablet}>
               🔓 解绑平板设备
             </button>
           )}
@@ -273,7 +411,6 @@ function ZoomReplayModal({
         />
       </div>
 
-      {/* 回放进度控制栏 */}
       <div className="th-replay-bar">
         <button
           type="button"
@@ -350,7 +487,6 @@ function ZoomReplayModal({
         )}
       </div>
 
-      {/* 回合快捷书签 + 老师干预操作 */}
       <div className="th-zoom-foot">
         <div className="th-round-bookmarks">
           {match.rounds.map((r) => (
@@ -378,7 +514,7 @@ function ZoomReplayModal({
             ✨ 排队对齐比地盘
           </button>
           <button type="button" className="th-chip" onClick={() => onAction({ type: "t_pin", pinned: !match.pinned })}>
-            {match.pinned ? "📌 取消收藏" : "📌 收藏到交流"}
+            {match.pinned ? "📌 取消点评标记" : "📌 选入回放点评"}
           </button>
           {match.phase === "seat" && (
             <button type="button" className="th-chip" onClick={() => onAction({ type: "t_seat_skip" })}>

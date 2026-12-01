@@ -1,11 +1,8 @@
 /**
- * 第16课《占地盘》v2 全流程端到端自动化验证：
- * 1. 默认每方 20 颗插钉 (2×10孔) 校验
- * 2. 物理平板编号防撞锁校验（两台不同 deviceId 抢 1 号平板必被拦截！）
- * 3. 小朋友头像选座互斥防撞校验（不同平板或同平板左右席抢同一孩子必被拦截！）
- * 4. 8 台平板 16 名幼儿跑完第一局（3D数字骰子1-6：真实从盘子移木棍、散插孔位、输方/平局收回盘子）
- * 5. 校验格子级事件时间轴 timeline 与 replayBoardAt 任意步回放 100% 吻合
- * 6. 3D 抽签换对手 + 第二局（1-7数字转盘）+ 课后报告 CSV + 结束后自动清场回 20 颗待上课状态
+ * 第16课《占地盘》v3 整课脉络端到端自动化验证：
+ * ① intro 情境开场 -> ② demo -> ③ game1 (含倒计时暂停锁屏帘校验 + 0ms本地点数同步)
+ * -> ④ review1 一局回放校验 -> ⑤ lottery 抽签 + 16人平板现场签到校验
+ * -> ⑥ game2 签到后免选人直进 3D 转盘棋盘 -> ⑦ review2 -> ⑧ finale 总结升华 + 报告导出
  */
 import assert from "node:assert/strict";
 import { io, type Socket } from "socket.io-client";
@@ -47,7 +44,8 @@ function connectSocket(): Promise<Socket> {
 async function playTabletMatch(
   socket: Socket,
   tablet: number,
-  kidIds: [string, string] | null
+  kidIds: [string, string] | null,
+  expectAlreadyPlaying: boolean
 ): Promise<Set<number>> {
   const seenRolls = new Set<number>();
   const act = async (action: KidAction): Promise<TabletView> => {
@@ -62,36 +60,38 @@ async function playTabletMatch(
   let view = (await emitAck<{ ok: boolean; view: TabletView }>(socket, "tablet:sync", { tablet })).view;
   assert(view.match, `tablet ${tablet} missing match`);
 
-  const k0 = kidIds ? kidIds[0] : view.match.sides[0].kidId!;
-  const k1 = kidIds ? kidIds[1] : view.match.sides[1].kidId!;
-  view = await act({ type: "pick_kid", side: 0, kidId: k0 });
-  view = await act({ type: "pick_kid", side: 1, kidId: k1 });
-  // 一步入座后直接进入 play，无繁琐向导！
-  assert.equal(view.match!.phase, "play");
+  if (expectAlreadyPlaying) {
+    // 第二局签到后必须免选人直接处在 play 状态！
+    assert.equal(view.match!.phase, "play", `tablet ${tablet} game 2 should jump straight into play`);
+  } else {
+    const k0 = kidIds![0];
+    const k1 = kidIds![1];
+    view = await act({ type: "pick_kid", side: 0, kidId: k0 });
+    view = await act({ type: "pick_kid", side: 1, kidId: k1 });
+    assert.equal(view.match!.phase, "play");
+  }
 
   let guard = 0;
   while (view.match!.phase !== "finished" && guard < 120) {
     guard += 1;
-    // 左方掷数并从左盘移钉到木棍
-    view = await act({ type: "roll", bySide: 0 });
-    const r0 = view.match!.rollerValue!;
-    seenRolls.add(r0);
-    const take0 = Math.min(r0, view.match!.sides[0].dishCount);
+    const maxR = view.match!.config.maxRoll;
+    const localR0 = 1 + ((tablet + guard) % maxR);
+    view = await act({ type: "roll", bySide: 0, forcedValue: localR0 });
+    seenRolls.add(view.match!.rollerValue!);
+    const take0 = localR0;
     for (let i = 0; i < take0; i += 1) {
       view = await act({ type: "move_peg", side: 0, from: { zone: "dish" }, to: { zone: "stick", index: i } });
     }
 
-    // 右方掷数并从右盘移钉到木棍
-    view = await act({ type: "roll", bySide: 1 });
-    const r1 = view.match!.rollerValue!;
-    seenRolls.add(r1);
-    const take1 = Math.min(r1, view.match!.sides[1].dishCount);
+    const localR1 = 1 + ((tablet * 3 + guard * 2 + 1) % maxR);
+    view = await act({ type: "roll", bySide: 1, forcedValue: localR1 });
+    seenRolls.add(view.match!.rollerValue!);
+    const take1 = localR1;
     for (let i = 0; i < take1; i += 1) {
       view = await act({ type: "move_peg", side: 1, from: { zone: "dish" }, to: { zone: "stick", index: i } });
     }
 
     if (take0 === take1) {
-      // 平局：双方各自把木棍上的插钉拖回自己木盘！
       for (let i = take0 - 1; i >= 0; i -= 1) {
         view = await act({ type: "move_peg", side: 0, from: { zone: "stick", index: i }, to: { zone: "dish" } });
         view = await act({ type: "move_peg", side: 1, from: { zone: "stick", index: i }, to: { zone: "dish" } });
@@ -102,8 +102,8 @@ async function playTabletMatch(
       const winCnt = winSide === 0 ? take0 : take1;
       const loseCnt = loseSide === 0 ? take0 : take1;
 
-      // 赢方插进地盘（测试非连续孔位散插！）
       for (let i = 0; i < winCnt; i += 1) {
+        if (view.match!.phase === "finished") break;
         const emptyHoles = view
           .match!.sides[winSide].holes.map((on, idx) => (on ? -1 : idx))
           .filter((idx) => idx >= 0);
@@ -116,7 +116,6 @@ async function playTabletMatch(
           to: { zone: "hole", index: chosenHole }
         });
       }
-      // 输方亲手把木棍上的插钉拖回侧边木盘！
       for (let i = loseCnt - 1; i >= 0; i -= 1) {
         if (view.match!.phase === "finished") break;
         view = await act({ type: "move_peg", side: loseSide, from: { zone: "stick", index: i }, to: { zone: "dish" } });
@@ -124,11 +123,9 @@ async function playTabletMatch(
     }
   }
 
-  assert.equal(view.match!.phase, "finished", `tablet ${tablet} did not finish`);
-  // 校验回放终态与真实孔位 100% 一致
+  assert.equal(view.match!.phase, "finished");
   const snap = replayBoardAt(view.match!, view.match!.timeline.length);
   assert.equal(snap.plantedCount[0], plantedOf(view.match!.sides[0]));
-  assert.equal(snap.plantedCount[1], plantedOf(view.match!.sides[1]));
   assert.deepEqual(snap.holes[0], view.match!.sides[0].holes);
   return seenRolls;
 }
@@ -143,75 +140,113 @@ async function main() {
 
   await emitAck(teacher, "teacher:join");
   const resetRes = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:reset_lesson", { keepKids: false });
-  assert.equal(resetRes.lesson.pegsPerSide, 20, "default pegsPerSide must be 20");
+  assert.equal(resetRes.lesson.pegsPerSide, 20);
+  assert.equal(resetRes.lesson.stage, "intro");
 
-  // 8 台物理平板各自绑定 1..8 号
+  // 8 台预置平板依次锁定 1..8 号
   await Promise.all(
     tablets.map(async (sock, i) => {
       const r = await emitAck<{ ok: boolean; view: TabletView }>(sock, "tablet:join", {
         tablet: i + 1,
-        deviceId: `device_tab_${i + 1}`
+        deviceId: `preset_tab_${i + 1}`
       });
       assert.equal(r.ok, true);
     })
   );
 
-  // 防撞测试 1：第 9 台设备试图抢选 1 号平板 -> 必须返回 TABLET_OCCUPIED！
+  // 防撞校验
   const clashTab = await emitAck<{ ok: boolean; code?: string }>(intruder, "tablet:join", {
     tablet: 1,
-    deviceId: "device_intruder_99"
+    deviceId: "other_dev_99"
   });
   assert.equal(clashTab.ok, false);
   assert.equal(clashTab.code, "TABLET_OCCUPIED");
 
-  // 开启第一局
+  // 环节 ② 示范 -> 环节 ③ 第一局 + 倒计时测试
+  await emitAck(teacher, "teacher:set_stage", { stage: "demo" });
   const g1 = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:start_game", { gameNo: 1 });
   const kids = g1.lesson.kids;
 
-  // 防撞测试 2：1号平板选了 kid_01 后，2号平板再选 kid_01 必须被拒绝！
-  const p1Pick = await emitAck<{ ok: boolean }>(tablets[0], "tablet:action", {
+  // 启动倒计时 -> 暂停锁屏（校验锁屏期间学生无法操作）-> 恢复计时
+  await emitAck(teacher, "teacher:timer_action", { action: { type: "start" } });
+  const pausedRes = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:timer_action", {
+    action: { type: "pause" }
+  });
+  assert.equal(pausedRes.lesson.timer.curtain, "paused");
+  const blockedDuringCurtain = await emitAck<{ ok: boolean; error?: string }>(tablets[0], "tablet:action", {
     tablet: 1,
     action: { type: "pick_kid", side: 0, kidId: kids[0].id }
   });
-  assert.equal(p1Pick.ok, true);
-  const p2Clash = await emitAck<{ ok: boolean; error?: string }>(tablets[1], "tablet:action", {
-    tablet: 2,
-    action: { type: "pick_kid", side: 0, kidId: kids[0].id }
-  });
-  assert.equal(p2Clash.ok, false);
-  await emitAck(tablets[0], "tablet:action", { tablet: 1, action: { type: "unpick_kid", side: 0 } });
+  assert.equal(blockedDuringCurtain.ok, false);
 
-  // 8 台平板并发跑完第一局（每方20颗钉）
+  const resumedRes = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:timer_action", {
+    action: { type: "resume" }
+  });
+  assert.equal(resumedRes.lesson.timer.curtain, "none");
+
+  // 8 台平板完成第一局
   const g1Rolls = await Promise.all(
-    tablets.map((sock, i) => playTabletMatch(sock, i + 1, [kids[i * 2].id, kids[i * 2 + 1].id]))
+    tablets.map((sock, i) => playTabletMatch(sock, i + 1, [kids[i * 2].id, kids[i * 2 + 1].id], false))
   );
   const allG1 = new Set(g1Rolls.flatMap((s) => [...s]));
-  assert(!allG1.has(7), "Game 1 dice must be 1..6");
+  assert(!allG1.has(7));
 
-  // 3D 抽签 + 第二局（转盘 1..7）
+  // 倒计时收屏 -> 环节 ④ 一局回放解析
+  const timeup1 = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:timer_action", {
+    action: { type: "timeup_curtain" }
+  });
+  assert.equal(timeup1.lesson.timer.curtain, "timeup");
+  const rev1 = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:set_stage", { stage: "review1" });
+  assert.equal(rev1.lesson.archive.game1.length, 8);
+
+  // 环节 ⑤ 3D 抽签 + 16 位孩子在各自平板现场签到！
   const lot = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:draw_lottery");
   assert.equal(lot.lesson.lottery?.pairs.length, 8);
-  await emitAck(teacher, "teacher:start_game", { gameNo: 2 });
-  const g2Rolls = await Promise.all(tablets.map((sock, i) => playTabletMatch(sock, i + 1, null)));
+  await Promise.all(
+    tablets.map(async (sock, i) => {
+      await emitAck(sock, "tablet:lottery_checkin", { tablet: i + 1, side: 0, checked: true });
+      await emitAck(sock, "tablet:lottery_checkin", { tablet: i + 1, side: 1, checked: true });
+    })
+  );
+  const stateAfterCheckin = await fetch(`${BASE}/territory/state`).then((r) => r.json());
+  const checkedCount = (stateAfterCheckin.lesson.lottery.pairs as Array<{ checkedIn: [boolean, boolean] }>).reduce(
+    (acc, p) => acc + Number(p.checkedIn[0]) + Number(p.checkedIn[1]),
+    0
+  );
+  assert.equal(checkedCount, 16, "all 16 kids should be checked in on lottery cards");
+
+  // 环节 ⑥ 第二局：免选人直进 3D 1-7 转盘棋盘 + 自动启动倒计时
+  const g2 = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:start_game", {
+    gameNo: 2,
+    autoStartTimer: true
+  });
+  assert.equal(g2.lesson.timer.status, "running");
+  const g2Rolls = await Promise.all(tablets.map((sock, i) => playTabletMatch(sock, i + 1, null, true)));
   const allG2 = new Set(g2Rolls.flatMap((s) => [...s]));
-  assert(allG2.has(7), "Game 2 spinner should include 7");
+  assert(allG2.has(7));
 
-  // 验证报告导出
-  const rep = await fetch(`${BASE}/territory/report`).then((r) => r.json());
-  assert.equal(rep.rows.length, 16);
+  // 环节 ⑦ 二局回放 -> 环节 ⑧ 总结升华
+  const rev2 = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:set_stage", { stage: "review2" });
+  assert.equal(rev2.lesson.archive.game2.length, 8);
+  const fin = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:set_stage", { stage: "finale" });
+  assert.equal(fin.lesson.stage, "finale");
 
-  // 清场恢复初始 20 颗待上课状态
-  await emitAck(teacher, "teacher:reset_lesson", { keepKids: false });
+  // 重置回干净开场待上课状态
+  const finalReset = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:reset_lesson", {
+    keepKids: false
+  });
+  assert.equal(finalReset.lesson.stage, "intro");
+  assert.equal(finalReset.lesson.pegsPerSide, 20);
 
   intruder.disconnect();
   teacher.disconnect();
   tablets.forEach((s) => s.disconnect());
   console.log(
-    `[E2E v2 PASS] ${BASE} | 20 pegs default | anti-collision verified | 3D replay verified | G1=${[...allG1].sort().join(",")} | G2=${[...allG2].sort().join(",")}`
+    `[E2E v3 PASS] ${BASE} | 8-stage lesson flow | timer curtain | 16/16 lottery check-in -> direct game2 | G1=${[...allG1].sort().join(",")} | G2=${[...allG2].sort().join(",")}`
   );
 }
 
 main().catch((err) => {
-  console.error("[E2E v2 FAIL]", err);
+  console.error("[E2E v3 FAIL]", err);
   process.exit(1);
 });

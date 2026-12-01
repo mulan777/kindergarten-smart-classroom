@@ -1216,3 +1216,329 @@ body,
   font-size: 13px;
   font-weight: 800;
 }
+
+
+/* === v3 新增：情境开场、倒计时控制台、抽签签到进度与总结升华样式 === */
+.th-stage-tab {
+  padding: 6px 9px;
+  font-size: 13px;
+}
+
+.th-intro-step-pills {
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.th-story-card {
+  background: #fffdf6;
+  border: 3px solid #d49b4b;
+  border-radius: 22px;
+  padding: 12px 22px;
+  max-width: 960px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.story-bubbles {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.story-bubbles .b-red,
+.story-bubbles .b-yellow {
+  padding: 6px 16px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 900;
+}
+.story-bubbles .b-red {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.story-bubbles .b-yellow {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.story-question {
+  font-size: 17px;
+  font-weight: 800;
+  color: #2c1e12;
+  text-align: center;
+}
+.story-question.big {
+  font-size: 19px;
+  padding: 6px 10px;
+}
+
+.th-prop-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  width: 100%;
+}
+
+.th-prop-btn {
+  border: 2.5px solid #dfc18a;
+  background: #fff9eb;
+  border-radius: 16px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.th-prop-btn small {
+  color: #6b533b;
+  font-size: 12px;
+}
+.th-prop-btn.on {
+  border-color: #ea580c;
+  background: #ffedd5;
+}
+
+/* 教师端置顶控场倒计时控制台 */
+.th-timer-console {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: #fffdf8;
+  border: 3px solid #e2c792;
+  border-radius: 16px;
+  padding: 8px 14px;
+}
+
+.th-timer-left,
+.th-timer-presets,
+.th-timer-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.th-big-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #f1f5f9;
+  border: 2.5px solid #cbd5e1;
+  color: #1e293b;
+  border-radius: 14px;
+  padding: 4px 14px;
+  font-size: 24px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.th-big-clock.running {
+  background: #ecfdf5;
+  border-color: #22c55e;
+  color: #15803d;
+}
+.th-big-clock.urgent {
+  background: #fef2f2;
+  border-color: #ef4444;
+  color: #b91c1c;
+}
+.th-big-clock.ended {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  color: #b45309;
+}
+
+.th-preset-btn {
+  border: 1.5px solid #cbd5e1;
+  background: #fff;
+  color: #475569;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.th-preset-btn.active {
+  background: #e0f2fe;
+  border-color: #38bdf8;
+  color: #0369a1;
+}
+
+.th-curtain-badge {
+  background: #dcfce7;
+  color: #15803d;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+/* 抽签页平板现场签到绿勾 */
+.th-checkin-progress {
+  margin-top: 4px;
+  display: inline-block;
+  background: rgba(15, 23, 42, 0.8);
+  color: #86efac;
+  border: 1.5px solid #22c55e;
+  border-radius: 999px;
+  padding: 3px 14px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.th-pair-card.all-checked {
+  border-color: #22c55e;
+  background: #f0fdf4;
+}
+
+.th-pair-kid.checked {
+  outline: 2.5px solid #16a34a;
+}
+
+.ci-tag {
+  font-size: 11px;
+  font-weight: 800;
+  color: #64748b;
+  background: rgba(255, 255, 255, 0.7);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.ci-tag.ok {
+  background: #16a34a;
+  color: #fff;
+}
+
+/* 总结升华：森林合作荣誉墙 */
+.th-honor-root {
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(circle at 50% 30%, #d8f5c7 0%, #7bc963 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 24px;
+  overflow-y: auto;
+}
+
+.th-honor-card {
+  background: #fffdf7;
+  border: 5px solid #d49b4b;
+  border-radius: 30px;
+  padding: 24px 30px;
+  width: 100%;
+  max-width: 1120px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.th-honor-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.th-honor-header h1 {
+  margin: 0 0 6px;
+  font-size: 28px;
+  color: #2c1e12;
+}
+.th-honor-header p {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: #6b533b;
+}
+
+.th-honor-badges {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+
+.th-hbadge {
+  border-radius: 20px;
+  padding: 14px 16px;
+  text-align: center;
+  border: 3px solid transparent;
+}
+.th-hbadge.green {
+  background: #f0fdf4;
+  border-color: #86efac;
+}
+.th-hbadge.amber {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+.th-hbadge.blue {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+.th-hbadge .icon {
+  font-size: 36px;
+}
+.th-hbadge .val {
+  font-size: 26px;
+  font-weight: 900;
+  margin: 4px 0;
+}
+.th-hbadge .lbl {
+  font-size: 13px;
+  font-weight: 800;
+  color: #475569;
+}
+
+.th-honor-kids {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 10px;
+}
+
+.th-hkid-pill {
+  border-radius: 16px;
+  padding: 10px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  position: relative;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.08);
+}
+.th-hkid-pill .em {
+  font-size: 28px;
+}
+.th-hkid-pill .nm {
+  font-size: 13px;
+  font-weight: 900;
+}
+.th-hkid-pill .medal {
+  position: absolute;
+  top: -6px;
+  right: -4px;
+  font-size: 18px;
+}
+
+.th-life-bridge {
+  background: #fef3c7;
+  border: 2.5px solid #f59e0b;
+  border-radius: 18px;
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 15px;
+  color: #78350f;
+}

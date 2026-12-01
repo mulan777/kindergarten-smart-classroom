@@ -1,15 +1,18 @@
 import { STICK_SLOTS, createMatch, emptyStats, gameConfigFor, other, plantedOf } from "./engine";
 import type {
+  ClassroomTimer,
   GameNo,
   Kid,
   KidReportRow,
   KidSeatBinding,
+  LessonStage,
   LessonState,
   LotteryPair,
   MatchState,
   SideIndex,
   SideState,
-  TabletView
+  TabletView,
+  TeacherTimerAction
 } from "./types";
 
 export const ANIMALS: Array<{ emoji: string; name: string; color: string }> = [
@@ -32,8 +35,96 @@ export const ANIMALS: Array<{ emoji: string; name: string; color: string }> = [
 ];
 
 export const DEFAULT_TABLET_COUNT = 8;
-/** 按老师确认：默认每方 20 颗插钉（2排×10孔，100%还原教材底卡5） */
 export const DEFAULT_PEGS_PER_SIDE = 20;
+export const DEFAULT_TIMER_SEC = 300; // 默认 5 分钟
+
+export function createTimer(now: number, durationSec = DEFAULT_TIMER_SEC): ClassroomTimer {
+  return {
+    durationSec,
+    endsAt: null,
+    remainingSec: durationSec,
+    status: "idle",
+    curtain: "none",
+    updatedAt: now
+  };
+}
+
+export function applyTimerAction(prev: ClassroomTimer, action: TeacherTimerAction, now: number): ClassroomTimer {
+  const t = structuredClone(prev);
+  const currentRem =
+    t.status === "running" && t.endsAt != null
+      ? Math.max(0, Math.ceil((t.endsAt - now) / 1000))
+      : t.remainingSec;
+
+  switch (action.type) {
+    case "set_duration": {
+      const sec = Math.max(30, Math.min(1800, Math.round(action.durationSec)));
+      t.durationSec = sec;
+      t.remainingSec = sec;
+      if (action.autoStart) {
+        t.status = "running";
+        t.endsAt = now + sec * 1000;
+        t.curtain = "none";
+      } else {
+        t.status = "idle";
+        t.endsAt = null;
+        t.curtain = "none";
+      }
+      break;
+    }
+    case "start": {
+      const sec = currentRem > 0 ? currentRem : t.durationSec;
+      t.remainingSec = sec;
+      t.endsAt = now + sec * 1000;
+      t.status = "running";
+      t.curtain = "none";
+      break;
+    }
+    case "pause": {
+      t.remainingSec = currentRem;
+      t.endsAt = null;
+      t.status = "paused";
+      t.curtain = "paused";
+      break;
+    }
+    case "resume": {
+      const sec = t.remainingSec > 0 ? t.remainingSec : t.durationSec;
+      t.remainingSec = sec;
+      t.endsAt = now + sec * 1000;
+      t.status = "running";
+      t.curtain = "none";
+      break;
+    }
+    case "add_time": {
+      const nextRem = Math.max(10, Math.min(1800, currentRem + Math.round(action.deltaSec)));
+      t.remainingSec = nextRem;
+      if (t.status === "running") {
+        t.endsAt = now + nextRem * 1000;
+      } else if (t.status === "ended") {
+        t.status = "running";
+        t.endsAt = now + nextRem * 1000;
+        t.curtain = "none";
+      }
+      break;
+    }
+    case "timeup_curtain": {
+      t.remainingSec = 0;
+      t.endsAt = null;
+      t.status = "ended";
+      t.curtain = "timeup";
+      break;
+    }
+    case "clear_curtain": {
+      t.curtain = "none";
+      if (t.status === "paused") {
+        // 保持暂停秒数但允许平板操作
+      }
+      break;
+    }
+  }
+  t.updatedAt = now;
+  return t;
+}
 
 export function defaultKids(count = 16): Kid[] {
   return Array.from({ length: count }, (_, i) => {
@@ -52,13 +143,14 @@ export function defaultKids(count = 16): Kid[] {
 export function createLesson(now: number, kids: Kid[] = defaultKids()): LessonState {
   return {
     lessonId: `lesson_${now.toString(36)}`,
-    stage: "lobby",
+    stage: "intro",
     tabletCount: DEFAULT_TABLET_COUNT,
     pegsPerSide: DEFAULT_PEGS_PER_SIDE,
     kids,
     matches: {},
     archive: { game1: [], game2: [] },
     lottery: null,
+    timer: createTimer(now),
     currentGame: null,
     reviewFocus: null,
     createdAt: now,
@@ -67,7 +159,6 @@ export function createLesson(now: number, kids: Kid[] = defaultKids()): LessonSt
   };
 }
 
-/** 兼容升级旧版磁盘快照，防止旧数据缺 holes/timeline 报错，并将旧默认10升至20 */
 export function normalizeMatch(raw: unknown, fallbackTablet = 1, fallbackPegs = DEFAULT_PEGS_PER_SIDE): MatchState {
   const m = (raw ?? {}) as Record<string, unknown>;
   const cfgRaw = (m.config ?? {}) as Record<string, unknown>;
@@ -147,9 +238,24 @@ export function normalizeMatch(raw: unknown, fallbackTablet = 1, fallbackPegs = 
   return base;
 }
 
+const VALID_STAGES = new Set<LessonStage>([
+  "lobby",
+  "intro",
+  "demo",
+  "game1",
+  "review1",
+  "lottery",
+  "game2",
+  "review2",
+  "finale",
+  "review",
+  "ended"
+]);
+
 export function normalizeLesson(raw: unknown): LessonState {
   const obj = (raw ?? {}) as Record<string, unknown>;
-  const fresh = createLesson(Date.now());
+  const now = Date.now();
+  const fresh = createLesson(now);
   if (!obj || typeof obj.lessonId !== "string" || !Array.isArray(obj.kids)) {
     return fresh;
   }
@@ -166,39 +272,75 @@ export function normalizeLesson(raw: unknown): LessonState {
   const g1 = Array.isArray(archRaw.game1) ? archRaw.game1.map((x) => normalizeMatch(x, 1, pegs)) : [];
   const g2 = Array.isArray(archRaw.game2) ? archRaw.game2.map((x) => normalizeMatch(x, 1, pegs)) : [];
 
+  let lotteryNorm: LessonState["lottery"] = null;
+  if (obj.lottery && typeof obj.lottery === "object") {
+    const lr = obj.lottery as Record<string, unknown>;
+    const rawPairs = Array.isArray(lr.pairs) ? (lr.pairs as Array<Record<string, unknown>>) : [];
+    lotteryNorm = {
+      pairs: rawPairs.map((p, idx) => ({
+        tablet: typeof p.tablet === "number" ? p.tablet : idx + 1,
+        kidIds: Array.isArray(p.kidIds) ? [String(p.kidIds[0] ?? ""), String(p.kidIds[1] ?? "")] : ["", ""],
+        checkedIn: Array.isArray(p.checkedIn) ? [Boolean(p.checkedIn[0]), Boolean(p.checkedIn[1])] : [false, false]
+      })),
+      drawnAt: Number(lr.drawnAt || now),
+      drawNo: Number(lr.drawNo || 1),
+      confirmed: Boolean(lr.confirmed)
+    };
+  }
+
+  let timerNorm = createTimer(now);
+  if (obj.timer && typeof obj.timer === "object") {
+    const tr = obj.timer as Record<string, unknown>;
+    const dur = typeof tr.durationSec === "number" ? tr.durationSec : DEFAULT_TIMER_SEC;
+    timerNorm = {
+      durationSec: dur,
+      endsAt: typeof tr.endsAt === "number" ? tr.endsAt : null,
+      remainingSec: typeof tr.remainingSec === "number" ? tr.remainingSec : dur,
+      status: tr.status === "running" || tr.status === "paused" || tr.status === "ended" ? tr.status : "idle",
+      curtain: tr.curtain === "paused" || tr.curtain === "timeup" ? tr.curtain : "none",
+      updatedAt: Number(tr.updatedAt || now)
+    };
+  }
+
+  const rawStage = String(obj.stage || "intro") as LessonStage;
+  const stage: LessonStage = VALID_STAGES.has(rawStage) ? rawStage : "intro";
+
   return {
     lessonId: obj.lessonId,
-    stage:
-      obj.stage === "demo" ||
-      obj.stage === "game1" ||
-      obj.stage === "lottery" ||
-      obj.stage === "game2" ||
-      obj.stage === "review" ||
-      obj.stage === "ended"
-        ? obj.stage
-        : "lobby",
+    stage,
     tabletCount: typeof obj.tabletCount === "number" ? obj.tabletCount : DEFAULT_TABLET_COUNT,
     pegsPerSide: pegs,
     kids: obj.kids as Kid[],
     matches: matchesOut,
     archive: { game1: g1, game2: g2 },
-    lottery: (obj.lottery as LessonState["lottery"]) ?? null,
+    lottery: lotteryNorm,
+    timer: timerNorm,
     currentGame: obj.currentGame === 1 || obj.currentGame === 2 ? obj.currentGame : null,
     reviewFocus: (obj.reviewFocus as LessonState["reviewFocus"]) ?? null,
-    createdAt: Number(obj.createdAt || Date.now()),
-    updatedAt: Number(obj.updatedAt || Date.now()),
+    createdAt: Number(obj.createdAt || now),
+    updatedAt: Number(obj.updatedAt || now),
     version: Number(obj.version || 0)
   };
 }
 
-export function startGame(lesson: LessonState, gameNo: GameNo, now: number): LessonState {
+/**
+ * 开启第 gameNo 局：
+ * - 第一局：进入一步选头像入座 ("seat")。
+ * - 第二局：因孩子们已在抽签页签到入座，8 台平板直接设为 seated=true 并进入 3D 棋盘 ("play")，零停留！
+ */
+export function startGame(lesson: LessonState, gameNo: GameNo, now: number, autoStartTimer = false): LessonState {
   const next = structuredClone(lesson);
   archiveCurrent(next);
   const config = gameConfigFor(gameNo, next.pegsPerSide);
   next.matches = {};
   if (gameNo === 2 && next.lottery) {
     for (const pair of next.lottery.pairs) {
-      next.matches[pair.tablet] = createMatch({ tablet: pair.tablet, config, now, preassigned: pair.kidIds });
+      const m = createMatch({ tablet: pair.tablet, config, now, preassigned: pair.kidIds });
+      // 抽签签到后直接进入正式对局，无需再弹第二次确认页！
+      m.sides[0].seated = true;
+      m.sides[1].seated = true;
+      m.phase = "play";
+      next.matches[pair.tablet] = m;
     }
     next.lottery.confirmed = true;
   } else {
@@ -206,6 +348,17 @@ export function startGame(lesson: LessonState, gameNo: GameNo, now: number): Les
       next.matches[t] = createMatch({ tablet: t, config, now });
     }
   }
+  const dur = next.timer?.durationSec || DEFAULT_TIMER_SEC;
+  next.timer = autoStartTimer
+    ? {
+        durationSec: dur,
+        endsAt: now + dur * 1000,
+        remainingSec: dur,
+        status: "running",
+        curtain: "none",
+        updatedAt: now
+      }
+    : createTimer(now, dur);
   next.stage = gameNo === 1 ? "game1" : "game2";
   next.currentGame = gameNo;
   return touch(next, now);
@@ -271,14 +424,35 @@ export function drawLottery(lesson: LessonState, rng: () => number, now: number)
   }
 
   const tablets = Math.max(next.tabletCount, best.length);
-  const lotteryPairs: LotteryPair[] = best.slice(0, tablets).map((pair, i) => ({ tablet: i + 1, kidIds: pair }));
+  const lotteryPairs: LotteryPair[] = best.slice(0, tablets).map((pair, i) => ({
+    tablet: i + 1,
+    kidIds: pair,
+    checkedIn: [false, false]
+  }));
   next.lottery = {
     pairs: lotteryPairs,
     drawnAt: now,
     drawNo: (lesson.lottery?.drawNo ?? 0) + 1,
     confirmed: false
   };
+  next.timer = { ...next.timer, curtain: "none", status: "idle", endsAt: null };
   next.stage = "lottery";
+  return touch(next, now);
+}
+
+/** 抽签揭晓页上，学生在各自新平板上点击自己头像完成签到 */
+export function checkInLotterySeat(
+  lesson: LessonState,
+  tablet: number,
+  side: SideIndex,
+  checked: boolean,
+  now: number
+): LessonState {
+  if (!lesson.lottery) return lesson;
+  const next = structuredClone(lesson);
+  const pair = next.lottery!.pairs.find((p) => p.tablet === tablet);
+  if (!pair) return lesson;
+  pair.checkedIn[side] = checked;
   return touch(next, now);
 }
 
@@ -288,7 +462,7 @@ export function swapLotteryKids(lesson: LessonState, kidA: string, kidB: string,
   const locate = (id: string) => {
     for (const pair of next.lottery!.pairs) {
       const idx = pair.kidIds.indexOf(id);
-      if (idx >= 0) return { pair, idx };
+      if (idx >= 0) return { pair, idx: idx as SideIndex };
     }
     return null;
   };
@@ -296,11 +470,12 @@ export function swapLotteryKids(lesson: LessonState, kidA: string, kidB: string,
   const b = locate(kidB);
   if (!a || !b) return lesson;
   a.pair.kidIds[a.idx] = kidB;
+  a.pair.checkedIn[a.idx] = false;
   b.pair.kidIds[b.idx] = kidA;
+  b.pair.checkedIn[b.idx] = false;
   return touch(next, now);
 }
 
-/** 全局座位绑定表（精确到几号平板、左席还是右席） */
 export function buildSeatBindings(lesson: LessonState): Record<string, KidSeatBinding> {
   const map: Record<string, KidSeatBinding> = {};
   for (const m of Object.values(lesson.matches)) {
@@ -333,6 +508,7 @@ export function tabletView(lesson: LessonState, tablet: number, now: number): Ta
     match: lesson.matches[tablet] ?? null,
     lotteryPair: lesson.lottery?.pairs.find((p) => p.tablet === tablet) ?? null,
     lotteryConfirmed: Boolean(lesson.lottery?.confirmed),
+    timer: lesson.timer,
     currentGame: lesson.currentGame,
     serverTime: now
   };

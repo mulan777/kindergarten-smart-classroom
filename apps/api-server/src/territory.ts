@@ -6,9 +6,11 @@ import { execFile } from "node:child_process";
 import express from "express";
 import type { Server as IOServer, Socket } from "socket.io";
 import {
+  applyTimerAction,
   archiveCurrent,
   buildReport,
   checkIdle,
+  checkInLotterySeat,
   createLesson,
   defaultKids,
   drawLottery,
@@ -28,8 +30,10 @@ import {
   type LessonStage,
   type LessonState,
   type MatchAction,
+  type SideIndex,
   type TabletLockInfo,
-  type TeacherMatchAction
+  type TeacherMatchAction,
+  type TeacherTimerAction
 } from "@smart-classroom/territory-core";
 
 type Ack = (payload: unknown) => void;
@@ -88,11 +92,26 @@ export class TerritoryStore {
 
   setStage(stage: LessonStage): LessonState {
     const now = Date.now();
-    if (stage === "review" || stage === "ended" || stage === "lottery") {
+    if (
+      stage === "review1" ||
+      stage === "review2" ||
+      stage === "review" ||
+      stage === "lottery" ||
+      stage === "finale" ||
+      stage === "ended"
+    ) {
       archiveCurrent(this.lesson);
+      if (this.lesson.timer.status === "running") {
+        this.lesson.timer = applyTimerAction(this.lesson.timer, { type: "pause" }, now);
+      }
+      this.lesson.timer.curtain = "none";
     }
     this.lesson.stage = stage;
-    if (stage === "review" && !this.lesson.reviewFocus) {
+    if (stage === "review1") {
+      this.lesson.reviewFocus = this.pickDefaultReviewFocus(1);
+    } else if (stage === "review2") {
+      this.lesson.reviewFocus = this.pickDefaultReviewFocus(2);
+    } else if (stage === "review" && !this.lesson.reviewFocus) {
       this.lesson.reviewFocus = this.pickDefaultReviewFocus();
     }
     touch(this.lesson, now);
@@ -101,7 +120,33 @@ export class TerritoryStore {
     return this.lesson;
   }
 
-  updateSettings(patch: { kids?: Kid[]; pegsPerSide?: number; tabletCount?: number }): LessonState {
+  applyTimer(action: TeacherTimerAction): LessonState {
+    const now = Date.now();
+    this.lesson.timer = applyTimerAction(this.lesson.timer, action, now);
+    if (action.type === "timeup_curtain") {
+      archiveCurrent(this.lesson);
+    }
+    touch(this.lesson, now);
+    this.logEvent("teacher", "timer_action", { action, timer: this.lesson.timer });
+    void this.persistSnapshot();
+    return this.lesson;
+  }
+
+  /** 每秒巡检：倒计时自然归零时自动锁屏收平板并归档本局记录 */
+  tickTimer(): boolean {
+    const t = this.lesson.timer;
+    if (t.status !== "running" || t.endsAt == null) return false;
+    const now = Date.now();
+    if (now < t.endsAt) return false;
+    this.lesson.timer = applyTimerAction(t, { type: "timeup_curtain" }, now);
+    archiveCurrent(this.lesson);
+    touch(this.lesson, now);
+    this.logEvent("system", "timer_timeup", { stage: this.lesson.stage });
+    void this.persistSnapshot();
+    return true;
+  }
+
+  updateSettings(patch: { kids?: Kid[]; pegsPerSide?: number; tabletCount?: number; timerSec?: number }): LessonState {
     const now = Date.now();
     if (Array.isArray(patch.kids) && patch.kids.length >= 2) {
       this.lesson.kids = patch.kids.slice(0, 24).map((k, idx) => ({
@@ -119,6 +164,9 @@ export class TerritoryStore {
     if (typeof patch.tabletCount === "number" && patch.tabletCount >= 1 && patch.tabletCount <= 12) {
       this.lesson.tabletCount = Math.round(patch.tabletCount);
     }
+    if (typeof patch.timerSec === "number" && patch.timerSec >= 60 && patch.timerSec <= 1800) {
+      this.lesson.timer = applyTimerAction(this.lesson.timer, { type: "set_duration", durationSec: patch.timerSec }, now);
+    }
     touch(this.lesson, now);
     this.logEvent("teacher", "update_settings", {
       pegsPerSide: this.lesson.pegsPerSide,
@@ -129,10 +177,10 @@ export class TerritoryStore {
     return this.lesson;
   }
 
-  startGame(gameNo: GameNo): LessonState {
+  startGame(gameNo: GameNo, autoStartTimer = false): LessonState {
     const now = Date.now();
-    this.lesson = startGame(this.lesson, gameNo, now);
-    this.logEvent("teacher", "start_game", { gameNo, pegsPerSide: this.lesson.pegsPerSide });
+    this.lesson = startGame(this.lesson, gameNo, now, autoStartTimer);
+    this.logEvent("teacher", "start_game", { gameNo, pegsPerSide: this.lesson.pegsPerSide, autoStartTimer });
     void this.persistSnapshot();
     return this.lesson;
   }
@@ -142,6 +190,14 @@ export class TerritoryStore {
     archiveCurrent(this.lesson);
     this.lesson = drawLottery(this.lesson, Math.random, now);
     this.logEvent("teacher", "draw_lottery", { drawNo: this.lesson.lottery?.drawNo, pairs: this.lesson.lottery?.pairs });
+    void this.persistSnapshot();
+    return this.lesson;
+  }
+
+  lotteryCheckIn(tablet: number, side: SideIndex, checked: boolean): LessonState {
+    const now = Date.now();
+    this.lesson = checkInLotterySeat(this.lesson, tablet, side, checked, now);
+    this.logEvent("kid", "lottery_checkin", { tablet, side, checked });
     void this.persistSnapshot();
     return this.lesson;
   }
@@ -163,6 +219,7 @@ export class TerritoryStore {
       const res = reduceMatch(match, { type: "t_end" }, { now, rng: Math.random, kids: this.lesson.kids });
       this.lesson.matches[tablet] = res.state;
     }
+    this.lesson.timer = applyTimerAction(this.lesson.timer, { type: "timeup_curtain" }, now);
     archiveCurrent(this.lesson);
     touch(this.lesson, now);
     this.logEvent("teacher", "end_all", {});
@@ -196,6 +253,12 @@ export class TerritoryStore {
     if (!match) {
       return { ok: false, error: "当前平板还没有开启对局" };
     }
+    if (actor === "kid" && this.lesson.timer.curtain !== "none" && action.type !== "help") {
+      return {
+        ok: false,
+        error: this.lesson.timer.curtain === "timeup" ? "时间到啦，请回座位看大屏幕哦" : "老师已暂停，请先听老师讲哦"
+      };
+    }
     const now = Date.now();
     const res = reduceMatch(match, action, {
       now,
@@ -220,6 +283,7 @@ export class TerritoryStore {
 
   tickIdle(): number[] {
     if (this.lesson.stage !== "game1" && this.lesson.stage !== "game2") return [];
+    if (this.lesson.timer.curtain !== "none") return [];
     const now = Date.now();
     const changed: number[] = [];
     for (const key of Object.keys(this.lesson.matches)) {
@@ -239,18 +303,29 @@ export class TerritoryStore {
     return changed;
   }
 
-  private pickDefaultReviewFocus(): { gameNo: GameNo; tablet: number } | null {
+  private pickDefaultReviewFocus(preferGameNo?: GameNo): { gameNo: GameNo; tablet: number } | null {
     const candidates: Array<{ gameNo: GameNo; tablet: number; pinned: boolean; score: number }> = [];
     const g2 = this.lesson.currentGame === 2 ? Object.values(this.lesson.matches) : this.lesson.archive.game2;
     const g1 = this.lesson.currentGame === 1 ? Object.values(this.lesson.matches) : this.lesson.archive.game1;
-    for (const m of g2) {
-      const total = plantedOf(m.sides[0]) + plantedOf(m.sides[1]) + m.timeline.length;
-      if (total > 0 || m.pinned) candidates.push({ gameNo: 2, tablet: m.tablet, pinned: m.pinned, score: total });
+
+    const pushFrom = (gNo: GameNo, list: typeof g1) => {
+      for (const m of list) {
+        const total = plantedOf(m.sides[0]) + plantedOf(m.sides[1]) + m.timeline.length;
+        if (total > 0 || m.pinned) candidates.push({ gameNo: gNo, tablet: m.tablet, pinned: m.pinned, score: total });
+      }
+    };
+
+    if (preferGameNo === 1) {
+      pushFrom(1, g1);
+      if (candidates.length === 0) pushFrom(2, g2);
+    } else if (preferGameNo === 2) {
+      pushFrom(2, g2);
+      if (candidates.length === 0) pushFrom(1, g1);
+    } else {
+      pushFrom(2, g2);
+      pushFrom(1, g1);
     }
-    for (const m of g1) {
-      const total = plantedOf(m.sides[0]) + plantedOf(m.sides[1]) + m.timeline.length;
-      if (total > 0 || m.pinned) candidates.push({ gameNo: 1, tablet: m.tablet, pinned: m.pinned, score: total });
-    }
+
     candidates.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.score - a.score);
     const top = candidates[0];
     return top ? { gameNo: top.gameNo, tablet: top.tablet } : null;
@@ -303,7 +378,6 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
   void store.load();
 
   const nsp = io.of("/territory");
-  /** 平板独占租约：一台物理平板 (deviceId) 独占一个平板编号，防止多机误选同一编号互撞 */
   const tabletLeases = new Map<number, TabletLease>();
 
   function getOnlineMap(): Record<number, boolean> {
@@ -334,7 +408,6 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     return out;
   }
 
-  // --- HTTP API ---
   const router = express.Router();
 
   router.get("/state", (_req, res) => {
@@ -342,7 +415,8 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       ok: true,
       lesson: store.getLesson(),
       onlineTablets: getOnlineMap(),
-      tabletLocks: getTabletLocks()
+      tabletLocks: getTabletLocks(),
+      serverTime: Date.now()
     });
   });
 
@@ -413,7 +487,6 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
 
   app.use("/territory", router);
 
-  // --- Socket.IO Broadcast Helpers ---
   let teacherTimer: ReturnType<typeof setTimeout> | null = null;
   let teacherLastSent = 0;
 
@@ -430,7 +503,8 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     nsp.to("teachers").emit("server:lesson_state", {
       lesson: store.getLesson(),
       onlineTablets: getOnlineMap(),
-      tabletLocks: getTabletLocks()
+      tabletLocks: getTabletLocks(),
+      serverTime: Date.now()
     });
   }
 
@@ -495,7 +569,6 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
   }
 
   nsp.on("connection", (socket) => {
-    // 任何平板刚打开选号页即可先收到实时平板占用锁表
     socket.emit("server:tablet_locks", getTabletLocks());
 
     socket.on("tablet:watch_locks", (_payload: unknown, ack?: Ack) => {
@@ -511,13 +584,15 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
         lesson: store.getLesson(),
         onlineTablets: getOnlineMap(),
         tabletLocks: getTabletLocks(),
-        demoState: store.getDemoState()
+        demoState: store.getDemoState(),
+        serverTime: Date.now()
       };
       ack?.(res);
       socket.emit("server:lesson_state", {
         lesson: res.lesson,
         onlineTablets: res.onlineTablets,
-        tabletLocks: res.tabletLocks
+        tabletLocks: res.tabletLocks,
+        serverTime: res.serverTime
       });
     });
 
@@ -528,13 +603,15 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
         lesson: store.getLesson(),
         onlineTablets: getOnlineMap(),
         tabletLocks: getTabletLocks(),
-        demoState: store.getDemoState()
+        demoState: store.getDemoState(),
+        serverTime: Date.now()
       };
       ack?.(res);
       socket.emit("server:lesson_state", {
         lesson: res.lesson,
         onlineTablets: res.onlineTablets,
-        tabletLocks: res.tabletLocks
+        tabletLocks: res.tabletLocks,
+        serverTime: res.serverTime
       });
       if (res.demoState) socket.emit("server:demo_state", res.demoState);
     });
@@ -548,39 +625,49 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       if (!payload?.stage) return ack?.({ ok: false, error: "缺少阶段参数" });
       store.setStage(payload.stage);
       broadcastEveryone();
-      ack?.({ ok: true, lesson: store.getLesson() });
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
 
-    socket.on("teacher:update_settings", (payload: { kids?: Kid[]; pegsPerSide?: number; tabletCount?: number }, ack?: Ack) => {
-      store.updateSettings(payload ?? {});
+    socket.on("teacher:timer_action", (payload: { action: TeacherTimerAction }, ack?: Ack) => {
+      if (!payload?.action) return ack?.({ ok: false, error: "缺少倒计时指令" });
+      store.applyTimer(payload.action);
       broadcastEveryone();
-      ack?.({ ok: true, lesson: store.getLesson() });
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
 
-    socket.on("teacher:start_game", (payload: { gameNo: GameNo }, ack?: Ack) => {
+    socket.on(
+      "teacher:update_settings",
+      (payload: { kids?: Kid[]; pegsPerSide?: number; tabletCount?: number; timerSec?: number }, ack?: Ack) => {
+        store.updateSettings(payload ?? {});
+        broadcastEveryone();
+        ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
+      }
+    );
+
+    socket.on("teacher:start_game", (payload: { gameNo: GameNo; autoStartTimer?: boolean }, ack?: Ack) => {
       const gameNo = payload?.gameNo === 2 ? 2 : 1;
-      store.startGame(gameNo);
+      store.startGame(gameNo, Boolean(payload?.autoStartTimer));
       broadcastEveryone();
-      ack?.({ ok: true, lesson: store.getLesson() });
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
 
     socket.on("teacher:draw_lottery", (_payload: unknown, ack?: Ack) => {
       store.drawLottery();
       broadcastEveryone();
-      ack?.({ ok: true, lesson: store.getLesson() });
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
 
     socket.on("teacher:swap_lottery", (payload: { kidA: string; kidB: string }, ack?: Ack) => {
       if (!payload?.kidA || !payload?.kidB) return ack?.({ ok: false, error: "缺少交换对象" });
       store.swapLottery(payload.kidA, payload.kidB);
       broadcastEveryone();
-      ack?.({ ok: true, lesson: store.getLesson() });
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
 
     socket.on("teacher:end_all", (_payload: unknown, ack?: Ack) => {
       store.endAllMatches();
       broadcastEveryone();
-      ack?.({ ok: true, lesson: store.getLesson() });
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
 
     socket.on("teacher:set_review_focus", (payload: { focus: { gameNo: GameNo; tablet: number } | null }, ack?: Ack) => {
@@ -592,7 +679,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     socket.on("teacher:reset_lesson", (payload: { keepKids?: boolean }, ack?: Ack) => {
       store.resetLesson(payload?.keepKids !== false);
       broadcastEveryone();
-      ack?.({ ok: true, lesson: store.getLesson() });
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
 
     socket.on("teacher:release_tablet", (payload: { tablet: number }, ack?: Ack) => {
@@ -617,7 +704,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       ack?.({ ok: true, lesson: store.getLesson() });
     });
 
-    // --- Tablet events (含物理设备独占防撞锁) ---
+    // --- Tablet events ---
     socket.on("tablet:join", (payload: { tablet: number; deviceId?: string; force?: boolean }, ack?: Ack) => {
       const tablet = Number(payload?.tablet);
       if (!Number.isInteger(tablet) || tablet < 1 || tablet > 12) {
@@ -626,7 +713,6 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       const incomingDeviceId = String(payload?.deviceId || `sock_${socket.id}`).slice(0, 64);
       const existing = tabletLeases.get(tablet);
 
-      // 如果该平板号已被另一台在线物理设备持有，默认拒绝，彻底杜绝两台平板同选1号互撞！
       if (existing && existing.sockets.size > 0 && existing.deviceId !== incomingDeviceId) {
         if (!payload?.force) {
           const locks = getTabletLocks();
@@ -637,7 +723,6 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
             tabletLocks: locks
           });
         }
-        // 老师长按强制接管：将旧平板优雅踢回选号页
         forceReleaseTablet(tablet, `另一台平板已接管 ${tablet} 号平板，请重新选择编号`);
       }
 
@@ -678,6 +763,17 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       socket.emit("server:tablet_view", view);
     });
 
+    socket.on("tablet:lottery_checkin", (payload: { tablet?: number; side: SideIndex; checked?: boolean }, ack?: Ack) => {
+      const tablet = Number(payload?.tablet ?? socket.data.tablet);
+      const side = payload?.side === 1 ? 1 : 0;
+      if (!Number.isInteger(tablet) || tablet < 1) return ack?.({ ok: false, error: "未绑定平板" });
+      store.lotteryCheckIn(tablet, side, payload?.checked !== false);
+      const view = store.getTabletView(tablet);
+      ack?.({ ok: true, view });
+      broadcastTablet(tablet);
+      broadcastTeachersNow();
+    });
+
     socket.on("tablet:action", (payload: { tablet?: number; action: KidAction }, ack?: Ack) => {
       const tablet = Number(payload?.tablet ?? socket.data.tablet);
       if (!Number.isInteger(tablet) || !payload?.action) {
@@ -706,6 +802,14 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       }
     });
   });
+
+  // 1 秒级权威倒计时巡检：时间一到立即联动收起 8 台平板并通知教师大屏响铃
+  setInterval(() => {
+    if (store.tickTimer()) {
+      broadcastEveryone();
+      nsp.to("teachers").emit("server:timer_timeup", { stage: store.getLesson().stage });
+    }
+  }, 1000);
 
   setInterval(() => {
     const changed = store.tickIdle();

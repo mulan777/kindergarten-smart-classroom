@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  buildReport,
   createMatch,
   findKid,
   gameConfigFor,
@@ -16,19 +15,19 @@ import { describeGridEvent } from "./MonitorGrid";
 import { TactileBoard3D } from "./TactileBoard3D";
 import { teacherSound } from "./sound";
 
-const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
-
 interface ReviewAndReportProps {
   lesson: LessonState;
+  defaultFilterGame?: GameNo | "all";
   onSetFocus: (focus: { gameNo: GameNo; tablet: number } | null) => void;
+  onNextStage?: () => void;
+  nextStageLabel?: string;
   readOnly?: boolean;
 }
 
-/** 备课演练兜底：当课堂尚未产生学生对局时，提供一局含真实散插孔位、平局收钉的完整可回放示例对局 */
-function buildSampleReplayMatch(pegsPerSide: number): MatchState {
+function buildSampleReplayMatch(gameNo: GameNo, pegsPerSide: number): MatchState {
   let now = 1_700_000_000_000;
   const tick = () => (now += 500);
-  let m = createMatch({ tablet: 1, config: gameConfigFor(1, pegsPerSide), now: tick() });
+  let m = createMatch({ tablet: 1, config: gameConfigFor(gameNo, pegsPerSide), now: tick() });
   m.sides[0].kidId = "kid_01";
   m.sides[1].kidId = "kid_02";
   m.sides[0].seated = true;
@@ -39,7 +38,8 @@ function buildSampleReplayMatch(pegsPerSide: number): MatchState {
     m = reduceMatch(m, action, { now: tick(), rng: Math.random, kids: [] }).state;
   };
 
-  // 第1轮：左掷5 vs 右掷3 -> 左散插到 [0, 3, 6, 11, 14]，右收回盘子
+  const topRoll = gameNo === 2 ? 7 : 6;
+  // 第1轮：左掷5 vs 右掷3 -> 左散插孔位，右收回木盘
   apply({ type: "roll", forcedValue: 5 });
   for (let i = 0; i < 5; i += 1) apply({ type: "move_peg", side: 0, from: { zone: "dish" }, to: { zone: "stick", index: i } });
   apply({ type: "roll", forcedValue: 3 });
@@ -55,7 +55,7 @@ function buildSampleReplayMatch(pegsPerSide: number): MatchState {
   }
   for (let i = 2; i >= 0; i -= 1) apply({ type: "move_peg", side: 1, from: { zone: "stick", index: i }, to: { zone: "dish" } });
 
-  // 第2轮：左掷4 vs 右掷4（一样多平局）-> 双方都拿回旁边盘子！
+  // 第2轮：4 vs 4 平局 -> 双方收回木盘
   apply({ type: "roll", forcedValue: 4 });
   for (let i = 0; i < 4; i += 1) apply({ type: "move_peg", side: 0, from: { zone: "dish" }, to: { zone: "stick", index: i } });
   apply({ type: "roll", forcedValue: 4 });
@@ -65,52 +65,66 @@ function buildSampleReplayMatch(pegsPerSide: number): MatchState {
     apply({ type: "move_peg", side: 1, from: { zone: "stick", index: i }, to: { zone: "dish" } });
   }
 
-  // 第3轮：左掷2 vs 右掷6 -> 右插进6个孔，左收回盘子
+  // 第3轮：2 vs 6(或7) -> 右插进地盘，左收回木盘
   apply({ type: "roll", forcedValue: 2 });
   for (let i = 0; i < 2; i += 1) apply({ type: "move_peg", side: 0, from: { zone: "dish" }, to: { zone: "stick", index: i } });
-  apply({ type: "roll", forcedValue: 6 });
-  for (let i = 0; i < 6; i += 1) apply({ type: "move_peg", side: 1, from: { zone: "dish" }, to: { zone: "stick", index: i } });
-  for (const [slot, hole] of [
-    [0, 1],
-    [1, 2],
-    [2, 5],
-    [3, 8],
-    [4, 12],
-    [5, 16]
-  ]) {
-    apply({ type: "move_peg", side: 1, from: { zone: "stick", index: slot }, to: { zone: "hole", index: hole % pegsPerSide } });
+  apply({ type: "roll", forcedValue: topRoll });
+  for (let i = 0; i < topRoll; i += 1) apply({ type: "move_peg", side: 1, from: { zone: "dish" }, to: { zone: "stick", index: i } });
+  for (let i = 0; i < topRoll; i += 1) {
+    apply({ type: "move_peg", side: 1, from: { zone: "stick", index: i }, to: { zone: "hole", index: (i * 2 + 1) % pegsPerSide } });
   }
   for (let i = 1; i >= 0; i -= 1) apply({ type: "move_peg", side: 0, from: { zone: "stick", index: i }, to: { zone: "dish" } });
 
   return m;
 }
 
-export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: ReviewAndReportProps) {
-  const [tab, setTab] = useState<"replay" | "wall" | "report">("replay");
+export function ReviewAndReport({
+  lesson,
+  defaultFilterGame = "all",
+  onSetFocus,
+  onNextStage,
+  nextStageLabel,
+  readOnly = false
+}: ReviewAndReportProps) {
+  const [tab, setTab] = useState<"wall" | "replay">("wall");
+  const [filterGame, setFilterGame] = useState<GameNo | "all">(defaultFilterGame);
   const [alignCompare, setAlignCompare] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<1 | 2>(1);
   const [lineNums, setLineNums] = useState<[number, number]>([5, 3]);
 
+  useEffect(() => {
+    setFilterGame(defaultFilterGame);
+    setTab("wall");
+  }, [defaultFilterGame]);
+
   const allMatches = useMemo(() => {
     const list: Array<{ gameNo: GameNo; match: MatchState }> = [];
     const g1 = lesson.currentGame === 1 ? Object.values(lesson.matches) : lesson.archive.game1;
     const g2 = lesson.currentGame === 2 ? Object.values(lesson.matches) : lesson.archive.game2;
-    for (const m of g2) {
-      if (m.timeline.length > 0 || plantedOf(m.sides[0]) + plantedOf(m.sides[1]) > 0 || m.pinned) {
-        list.push({ gameNo: 2, match: m });
+    if (filterGame === "all" || filterGame === 2) {
+      for (const m of g2) {
+        if (m.timeline.length > 0 || plantedOf(m.sides[0]) + plantedOf(m.sides[1]) > 0 || m.pinned) {
+          list.push({ gameNo: 2, match: m });
+        }
       }
     }
-    for (const m of g1) {
-      if (m.timeline.length > 0 || plantedOf(m.sides[0]) + plantedOf(m.sides[1]) > 0 || m.pinned) {
-        list.push({ gameNo: 1, match: m });
+    if (filterGame === "all" || filterGame === 1) {
+      for (const m of g1) {
+        if (m.timeline.length > 0 || plantedOf(m.sides[0]) + plantedOf(m.sides[1]) > 0 || m.pinned) {
+          list.push({ gameNo: 1, match: m });
+        }
       }
     }
-    list.sort((a, b) => Number(b.match.pinned) - Number(a.match.pinned) || b.gameNo - a.gameNo || a.match.tablet - b.match.tablet);
+    list.sort((a, b) => Number(b.match.pinned) - Number(a.match.pinned) || a.match.tablet - b.match.tablet);
     return list;
-  }, [lesson]);
+  }, [lesson, filterGame]);
 
-  const sampleMatch = useMemo(() => buildSampleReplayMatch(lesson.pegsPerSide), [lesson.pegsPerSide]);
+  const sampleGameNo: GameNo = filterGame === 2 ? 2 : 1;
+  const sampleMatch = useMemo(
+    () => buildSampleReplayMatch(sampleGameNo, lesson.pegsPerSide),
+    [sampleGameNo, lesson.pegsPerSide]
+  );
 
   const activeEntry = useMemo(() => {
     if (lesson.reviewFocus) {
@@ -125,10 +139,8 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
   const activeMatch = activeEntry?.match ?? sampleMatch;
   const isSample = activeEntry == null;
   const totalSteps = activeMatch.timeline.length;
-
   const [step, setStep] = useState<number>(totalSteps);
 
-  // 切换对局时默认定位到终局底板，方便先看结果再点回放
   useEffect(() => {
     setPlaying(false);
     setAlignCompare(false);
@@ -139,7 +151,6 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
     }
   }, [activeMatch.matchId]);
 
-  // 自动逐步回放定时器
   useEffect(() => {
     if (!playing) return;
     const intervalMs = speed === 2 ? 280 : 540;
@@ -163,8 +174,6 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
   }, [playing, speed, activeMatch]);
 
   const snap = useMemo(() => replayBoardAt(activeMatch, step), [activeMatch, step]);
-  const reportRows = useMemo(() => buildReport(lesson), [lesson]);
-
   const k0 = findKid(lesson, activeMatch.sides[0].kidId);
   const k1 = findKid(lesson, activeMatch.sides[1].kidId);
   const p0 = snap.plantedCount[0];
@@ -172,126 +181,62 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
   const diff = Math.abs(p0 - p1);
   const lineDiff = Math.abs(lineNums[0] - lineNums[1]);
 
-  // === 视图 3：课后数据报告 ===
-  if (tab === "report" && !readOnly) {
-    return (
-      <div className="th-report-wrap">
-        <div className="th-report-head">
-          <div className="th-tabs">
-            <button type="button" className="th-chip" onClick={() => setTab("replay")}>
-              🎬 3D 格子回放舞台
-            </button>
-            <button type="button" className="th-chip" onClick={() => setTab("wall")}>
-              🖼️ 多底板对比墙 ({allMatches.length})
-            </button>
-            <button type="button" className="th-chip active">
-              📊 课后数据报告
-            </button>
-          </div>
-          <a className="th-btn-go" href={`${API_BASE}/territory/report.csv`} download="占地盘课堂报告.csv">
-            📥 导出 Excel (CSV)
-          </a>
-        </div>
-
-        <div className="th-table-box">
-          <table className="th-table">
-            <thead>
-              <tr>
-                <th>小朋友</th>
-                <th>第一局（骰子1–6）</th>
-                <th>第二局（转盘1–7）</th>
-                <th>按数取物（吻合/偏差）</th>
-                <th>比较与插收（正确/偏差）</th>
-                <th>🌟 直接看数比大小</th>
-                <th>求助</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reportRows.map((r) => {
-                const g1 = r.games.find((g) => g.gameNo === 1);
-                const g2 = r.games.find((g) => g.gameNo === 2);
-                return (
-                  <tr key={r.kidId} className={r.takeWrong >= 2 || r.judgeWrong >= 2 ? "attn" : ""}>
-                    <td>
-                      <span className="em">{r.animal}</span> <b>{r.name}</b>
-                    </td>
-                    <td>
-                      {g1 ? (
-                        <span>
-                          vs {findKid(lesson, g1.opponentId)?.name ?? "-"} · <b>{g1.myPlanted}:{g1.opponentPlanted}</b>
-                        </span>
-                      ) : (
-                        <span className="muted">未记录</span>
-                      )}
-                    </td>
-                    <td>
-                      {g2 ? (
-                        <span>
-                          vs {findKid(lesson, g2.opponentId)?.name ?? "-"} · <b>{g2.myPlanted}:{g2.opponentPlanted}</b>
-                        </span>
-                      ) : (
-                        <span className="muted">未记录</span>
-                      )}
-                    </td>
-                    <td>
-                      {r.takeCorrect + r.takeWrong > 0 ? (
-                        <span>
-                          <b className="ok">{r.takeCorrect}</b> / <b className={r.takeWrong > 0 ? "warn" : ""}>{r.takeWrong}</b>
-                        </span>
-                      ) : (
-                        "-"
-                      )}
-                    </td>
-                    <td>
-                      {r.judgeCorrect + r.judgeWrong > 0 ? (
-                        <span>
-                          <b className="ok">{r.judgeCorrect}</b> / <b className={r.judgeWrong > 0 ? "warn" : ""}>{r.judgeWrong}</b>
-                        </span>
-                      ) : (
-                        "-"
-                      )}
-                    </td>
-                    <td>{r.directCompareCount > 0 ? `🌟 ${r.directCompareCount} 轮` : "-"}</td>
-                    <td>{r.helpCount > 0 ? `🙋 ${r.helpCount}` : "-"}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    );
-  }
-
-  // === 视图 2：多块底板同屏展览墙（对应教材 P79 集体交流出示多块底板比大小） ===
+  // === 默认先出示「多块底板对比展览墙」（紧扣教材 P79：请孩子们回座位先看多块底板，再点任一组进 3D 回放解析！） ===
   if (tab === "wall" && !readOnly) {
     return (
       <div className="th-wall-wrap">
         <div className="th-report-head">
           <div className="th-tabs">
-            <button type="button" className="th-chip" onClick={() => setTab("replay")}>
-              🎬 3D 格子回放舞台
-            </button>
             <button type="button" className="th-chip active">
-              🖼️ 多底板对比墙 ({allMatches.length})
+              🖼️ 多块底板对比墙 ({allMatches.length})
             </button>
-            <button type="button" className="th-chip" onClick={() => setTab("report")}>
-              📊 课后数据报告
+            <button type="button" className="th-chip" onClick={() => setTab("replay")}>
+              🎬 3D 全过程回放舞台
+            </button>
+            <span style={{ width: 12 }} />
+            <button
+              type="button"
+              className={`th-chip ${filterGame === 1 ? "active" : ""}`}
+              onClick={() => setFilterGame(1)}
+            >
+              第一局(1–6)
+            </button>
+            <button
+              type="button"
+              className={`th-chip ${filterGame === 2 ? "active" : ""}`}
+              onClick={() => setFilterGame(2)}
+            >
+              第二局(1–7)
+            </button>
+            <button
+              type="button"
+              className={`th-chip ${filterGame === "all" ? "active" : ""}`}
+              onClick={() => setFilterGame("all")}
+            >
+              全部两局
             </button>
           </div>
-          <div className="th-wall-tip">
-            课堂提问：“大家看看这几块底板，游戏双方哪边占的地盘大？你是怎么看出来的？”（点击任一底板进入 3D 全过程回放）
+
+          <div className="th-hud-group">
+            <span className="th-wall-tip">
+              💬 提问：“大家看看这几块底板，哪边占的地盘大？你是怎么看出来的？”（点任一底板进入 3D 逐步回放）
+            </span>
+            {onNextStage && nextStageLabel && (
+              <button type="button" className="th-btn-go" onClick={onNextStage}>
+                {nextStageLabel}
+              </button>
+            )}
           </div>
         </div>
 
         {allMatches.length === 0 ? (
           <div className="th-wall-empty">
-            <p>当前还没有完成的学生对局，已为您准备备课示例底板：</p>
+            <p>本局暂未收到学生操作记录，可点击下方查看备课示例底板 3D 回放：</p>
             <div style={{ maxWidth: 460, width: "100%" }}>
               <BoardMiniPreview match={sampleMatch} kids={lesson.kids} showHeader />
             </div>
             <button type="button" className="th-btn-hero" onClick={() => setTab("replay")}>
-              🎬 打开示例对局 3D 回放
+              🎬 打开示例底板 3D 全过程回放
             </button>
           </div>
         ) : (
@@ -299,6 +244,8 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
             {allMatches.map(({ gameNo, match }) => {
               const a = findKid(lesson, match.sides[0].kidId);
               const b = findKid(lesson, match.sides[1].kidId);
+              const hasDirect = match.rounds.some((r) => r.directCompare);
+              const rolledSeven = match.timeline.some((e) => e.kind === "roll" && e.value === 7);
               return (
                 <div
                   key={`${gameNo}-${match.tablet}`}
@@ -313,7 +260,9 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
                       {match.pinned ? "📌 " : ""}第{gameNo}局 · {match.tablet}号平板
                     </b>
                     <span className="sub">
-                      共 {match.rounds.length} 轮 / {match.timeline.length} 步
+                      {rolledSeven ? "🌟转出7 · " : ""}
+                      {hasDirect ? "🌟直接看数比 · " : ""}
+                      {match.rounds.length}轮/{match.timeline.length}步
                     </span>
                   </div>
                   <BoardMiniPreview match={match} kids={lesson.kids} showHeader />
@@ -321,7 +270,7 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
                     <span>
                       {a?.name ?? "左席"} <b>{plantedOf(match.sides[0])}</b> : <b>{plantedOf(match.sides[1])}</b> {b?.name ?? "右席"}
                     </span>
-                    <span className="go-replay">▶ 3D 全过程回放</span>
+                    <span className="go-replay">🎬 点此看 3D 回放与解析 →</span>
                   </div>
                 </div>
               );
@@ -332,16 +281,16 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
     );
   }
 
-  // === 视图 1（主视图）：3D 格子全过程回放舞台 + 一键排队对齐比地盘 + 心理数线 ===
+  // === 3D 全过程回放与幼儿解析大舞台 ===
   const bannerText = playing
     ? `🎬 正在回放第 ${step}/${totalSteps} 步：${describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方")}`
     : alignCompare
       ? p0 === p1
         ? `✨ 已按列对齐：两块地盘一样大（都是 ${p0} 格）！`
-        : `✨ 已按列对齐！发光的插钉多出了 ${diff} 格 → ${p0 > p1 ? k0?.name ?? "左方" : k1?.name ?? "右方"}占的地盘更大！`
+        : `✨ 已按列对齐！发光插钉多出了 ${diff} 格 → ${p0 > p1 ? k0?.name ?? "左方" : k1?.name ?? "右方"}占的地盘更大！`
       : step < totalSteps
-        ? `回放暂停（第 ${step}/${totalSteps} 步）：${describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方")}`
-        : `看看这块底板的真实插孔位置：哪边占的地盘大？可点下方「▶ 回放全过程」或「✨ 排队对齐比地盘」！`;
+        ? `回放定格（第 ${step}/${totalSteps} 步）：${describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方")}`
+        : `请这组好朋友讲一讲：你们是怎么比多少、怎么占满地盘的？可点「▶ 回放全过程」或「✨ 排队对齐比地盘」！`;
 
   return (
     <div className="th-review-wrap">
@@ -362,7 +311,6 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
           replayStepKey={snap.step}
         />
 
-        {/* 顶部比分与实时步骤解说 */}
         <div className="th-3d-hud-top">
           <div className="th-demo-score">
             <span className="pill red">
@@ -376,19 +324,15 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
           <div className="th-demo-banner">{bannerText}</div>
         </div>
 
-        {/* 底部回放控制台 + 底板切换 + 1-7 数线小路 */}
         <div className="th-review-dock">
           {!readOnly && (
             <div className="th-review-row">
               <div className="th-tabs">
-                <button type="button" className="th-chip active">
-                  🎬 3D 回放舞台
-                </button>
                 <button type="button" className="th-chip" onClick={() => setTab("wall")}>
-                  🖼️ 多底板对比墙 ({allMatches.length})
+                  ↩ 返回多底板墙 ({allMatches.length})
                 </button>
-                <button type="button" className="th-chip" onClick={() => setTab("report")}>
-                  📊 数据报告
+                <button type="button" className="th-chip active">
+                  🎬 3D 全过程回放
                 </button>
               </div>
 
@@ -404,30 +348,37 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
                       className={`th-chip ${isAct ? "active" : ""}`}
                       onClick={() => onSetFocus({ gameNo, tablet: match.tablet })}
                     >
-                      {match.pinned ? "📌" : ""}第{gameNo}局·{match.tablet}号({a?.name ?? "A"}:{b?.name ?? "B"})
+                      {match.pinned ? "📌" : ""}
+                      {match.tablet}号({a?.name ?? "A"}:{b?.name ?? "B"})
                     </button>
                   );
                 })}
               </div>
 
-              <button
-                type="button"
-                className={`th-btn-hero small ${alignCompare ? "active" : ""}`}
-                onClick={() => {
-                  const next = !alignCompare;
-                  setAlignCompare(next);
-                  if (next) {
-                    setPlaying(false);
-                    teacherSound.sfxReveal();
-                  }
-                }}
-              >
-                {alignCompare ? "🔍 还原孩子原始插孔" : "✨ 排队对齐比地盘"}
-              </button>
+              <div className="th-hud-group">
+                <button
+                  type="button"
+                  className={`th-btn-hero small ${alignCompare ? "active" : ""}`}
+                  onClick={() => {
+                    const next = !alignCompare;
+                    setAlignCompare(next);
+                    if (next) {
+                      setPlaying(false);
+                      teacherSound.sfxReveal();
+                    }
+                  }}
+                >
+                  {alignCompare ? "🔍 还原原始插孔" : "✨ 排队对齐比地盘"}
+                </button>
+                {onNextStage && nextStageLabel && (
+                  <button type="button" className="th-btn-go" onClick={onNextStage}>
+                    {nextStageLabel}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
-          {/* 3D 格子时间轴回放条 */}
           {!readOnly && (
             <div className="th-replay-bar">
               <button
@@ -486,11 +437,7 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
               >
                 ⏭ 终局
               </button>
-              <button
-                type="button"
-                className="th-chip"
-                onClick={() => setSpeed((s) => (s === 1 ? 2 : 1))}
-              >
+              <button type="button" className="th-chip" onClick={() => setSpeed((s) => (s === 1 ? 2 : 1))}>
                 {speed}x倍速
               </button>
 
@@ -512,7 +459,6 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
             </div>
           )}
 
-          {/* 回合书签 + 1–7 心理数线联动 */}
           <div className="th-numline-bar">
             <div className="th-round-picks">
               <b>跳看回合：</b>
@@ -545,7 +491,7 @@ export function ReviewAndReport({ lesson, onSetFocus, readOnly = false }: Review
 
             <div className="th-numline-right">
               <span className="th-numline-title">
-                🪨 1–7 数线：<b>{lineNums[0]}</b> 和 <b>{lineNums[1]}</b> →{" "}
+                🪨 数线对比：<b>{lineNums[0]}</b> 和 <b>{lineNums[1]}</b> →{" "}
                 {lineNums[0] === lineNums[1] ? "一样大" : `${Math.max(lineNums[0], lineNums[1])} 大 (多${lineDiff})`}
               </span>
               <div className="th-numline-track">

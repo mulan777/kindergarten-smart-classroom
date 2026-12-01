@@ -7,12 +7,14 @@ import {
   plantedOf,
   reduceMatch,
   stickOf,
+  type ClassroomTimer,
   type Kid,
   type KidAction,
   type KidSeatBinding,
   type MatchState,
   type PegZone,
   type SideIndex,
+  type TabletView,
   type VoiceKey
 } from "@smart-classroom/territory-core";
 import { HedgehogSvg, PegSvg } from "./HedgehogSvg";
@@ -23,43 +25,99 @@ interface TerritoryBoardProps {
   match: MatchState;
   kids: Kid[];
   seatBindings: Record<string, KidSeatBinding>;
+  timer: ClassroomTimer;
+  serverTimeOffset: number;
   connected: boolean;
   muted: boolean;
   onToggleMute: () => void;
-  onAction: (action: KidAction, onRejected?: (err: string) => void) => void;
-  onSwitchTablet: () => void;
+  onAction: (action: KidAction, onDone?: (ok: boolean, err?: string, latestView?: TabletView) => void) => void;
+  onHoldSwitchStart: () => void;
+  onHoldSwitchCancel: () => void;
+}
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function secureRandomInt(maxRoll: number): number {
+  try {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return 1 + (arr[0] % maxRoll);
+  } catch {
+    return 1 + Math.floor(Math.random() * maxRoll);
+  }
 }
 
 export function TerritoryBoard({
   match,
   kids,
   seatBindings,
+  timer,
+  serverTimeOffset,
   connected,
   muted,
   onToggleMute,
   onAction,
-  onSwitchTablet
+  onHoldSwitchStart,
+  onHoldSwitchCancel
 }: TerritoryBoardProps) {
-  // 0ms 本地乐观状态：手指拖动、掷骰、入座立即生效，不等远程服务器往返！
   const [optMatch, setOptMatch] = useState<MatchState>(match);
   const [toast, setToast] = useState<string | null>(null);
   const [alignFinished, setAlignFinished] = useState(false);
+  const [remSec, setRemSec] = useState<number>(timer.remainingSec);
 
-  const longPressTimer = useRef<number | null>(null);
+  const inFlightRef = useRef<number>(0);
+  const rollCooldownUntilRef = useRef<number>(0);
   const lastPhaseRef = useRef<string>("");
-  const lastRollSeqRef = useRef<number>(match.rollSeq);
+  const lastCurtainRef = useRef<string>(timer.curtain);
 
-  // 当服务端推来更新版本或新 matchId 时同步
+  // 当没有本地在途动作（或更换对局 / 老师强制终局）时，平滑对齐服务器权威状态，避免连拖回弹闪烁！
   useEffect(() => {
     setOptMatch((prev) => {
       if (prev.matchId !== match.matchId) {
+        inFlightRef.current = 0;
         setAlignFinished(false);
         return match;
       }
-      if (match.version >= prev.version) return match;
+      if (match.phase === "finished" && prev.phase !== "finished") {
+        return match;
+      }
+      if (inFlightRef.current === 0 && match.version >= prev.version) {
+        return match;
+      }
       return prev;
     });
   }, [match]);
+
+  // 实时倒计时秒表更新
+  useEffect(() => {
+    const calc = () => {
+      if (timer.status === "running" && timer.endsAt != null) {
+        const nowSrv = Date.now() + serverTimeOffset;
+        setRemSec(Math.max(0, Math.ceil((timer.endsAt - nowSrv) / 1000)));
+      } else {
+        setRemSec(timer.remainingSec);
+      }
+    };
+    calc();
+    if (timer.status !== "running") return;
+    const id = window.setInterval(calc, 500);
+    return () => window.clearInterval(id);
+  }, [timer, serverTimeOffset]);
+
+  // 倒计时收屏帘音效提醒
+  useEffect(() => {
+    if (timer.curtain === lastCurtainRef.current) return;
+    lastCurtainRef.current = timer.curtain;
+    if (timer.curtain === "timeup") {
+      sound.sfxFanfare();
+      sound.speakKeys(["review_start"]);
+    }
+  }, [timer.curtain]);
 
   const takenElsewhereSet = useMemo(() => {
     const s = new Set<string>();
@@ -69,7 +127,6 @@ export function TerritoryBoard({
     return s;
   }, [seatBindings, match.tablet]);
 
-  // 阶段切换温和语音（绝不啰嗦打断孩子自己商量）
   useEffect(() => {
     const key = `${optMatch.matchId}:${optMatch.phase}`;
     if (key === lastPhaseRef.current) return;
@@ -82,36 +139,33 @@ export function TerritoryBoard({
     }
   }, [optMatch.matchId, optMatch.phase, optMatch.preassigned]);
 
-  // 掷骰子/转转盘报数语音（兼容对端同步或本地触发）
-  useEffect(() => {
-    if (optMatch.rollSeq === lastRollSeqRef.current) return;
-    lastRollSeqRef.current = optMatch.rollSeq;
-    const val = optMatch.rollerValue;
-    if (val == null) return;
-    if (optMatch.config.roller === "dice") {
-      sound.sfxDiceClatter();
-    } else {
-      for (let i = 0; i < 6; i += 1) {
-        window.setTimeout(() => sound.sfxTick(i), i * 115);
-      }
-    }
-    const delay = optMatch.config.roller === "spinner" ? 950 : 620;
-    const timer = window.setTimeout(() => {
-      const prefix: VoiceKey = optMatch.config.roller === "spinner" ? "spun_prefix" : "rolled_prefix";
-      const nk = numberVoiceKey(val);
-      sound.speakKeys(nk ? [prefix, nk] : [prefix]);
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [optMatch.rollSeq, optMatch.rollerValue, optMatch.config.roller]);
-
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 2600);
+    const t = window.setTimeout(() => setToast(null), 2400);
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  function dispatchOptimistic(action: KidAction) {
+  /**
+   * 0ms 全动作本地即时响应（含骰子与转盘！）：
+   * 点击骰子/转盘的同一帧直接本地生成点数并起跳旋转，彻底告别等待服务器的半秒延迟！
+   */
+  function dispatchOptimistic(rawAction: KidAction) {
     sound.unlock();
+    if (timer.curtain !== "none" && rawAction.type !== "help") {
+      return;
+    }
+
+    let action = rawAction;
+    if (rawAction.type === "roll") {
+      const nowMs = Date.now();
+      if (nowMs < rollCooldownUntilRef.current) return;
+      const animDur = optMatch.config.roller === "spinner" ? 1150 : 760;
+      rollCooldownUntilRef.current = nowMs + animDur;
+
+      const val = rawAction.forcedValue ?? secureRandomInt(optMatch.config.maxRoll);
+      action = { type: "roll", bySide: rawAction.bySide ?? null, forcedValue: val };
+    }
+
     const res = reduceMatch(optMatch, action, {
       now: Date.now(),
       rng: Math.random,
@@ -124,37 +178,49 @@ export function TerritoryBoard({
       return;
     }
 
-    // 针对在本地随机的 roll，服务端仍以权威随机为准；而移钉/入座/开关光束 100% 确定性 0ms 乐观渲染！
-    if (action.type !== "roll") {
-      setOptMatch(res.state);
-      if (action.type === "move_peg") {
-        if (action.to.zone === "stick") {
-          const nextCnt = stickOf(res.state.sides[action.side]);
-          sound.sfxStickSnap(nextCnt);
-        } else if (action.to.zone === "hole") {
-          sound.sfxHolePlug(plantedOf(res.state.sides[action.side]));
-        } else if (action.to.zone === "dish") {
-          sound.sfxReturnDish();
+    // 0.00ms 立即更新本地 3D 棋盘（包括 roll！）
+    setOptMatch(res.state);
+
+    if (action.type === "roll") {
+      const val = res.state.rollerValue;
+      if (optMatch.config.roller === "dice") {
+        sound.sfxDiceClatter();
+      } else {
+        for (let i = 0; i < 6; i += 1) {
+          window.setTimeout(() => sound.sfxTick(i), i * 110);
         }
-      } else if (action.type === "help" && action.on) {
-        sound.speakKeys(["help_sent"]);
       }
+      if (val != null) {
+        const delay = optMatch.config.roller === "spinner" ? 900 : 560;
+        window.setTimeout(() => {
+          const prefix: VoiceKey = optMatch.config.roller === "spinner" ? "spun_prefix" : "rolled_prefix";
+          const nk = numberVoiceKey(val);
+          sound.speakKeys(nk ? [prefix, nk] : [prefix]);
+        }, delay);
+      }
+    } else if (action.type === "move_peg") {
+      if (action.to.zone === "stick") {
+        sound.sfxStickSnap(stickOf(res.state.sides[action.side]));
+      } else if (action.to.zone === "hole") {
+        sound.sfxHolePlug(plantedOf(res.state.sides[action.side]));
+      } else if (action.to.zone === "dish") {
+        sound.sfxReturnDish();
+      }
+    } else if (action.type === "help" && action.on) {
+      sound.speakKeys(["help_sent"]);
     }
 
-    onAction(action, (serverErr) => {
-      setOptMatch(match);
-      setToast(serverErr);
+    inFlightRef.current += 1;
+    onAction(action, (ok, err, latestView) => {
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (!ok) {
+        sound.sfxGentleOops();
+        if (err) setToast(err);
+        if (latestView?.match) setOptMatch(latestView.match);
+      } else if (inFlightRef.current === 0 && latestView?.match) {
+        setOptMatch(latestView.match);
+      }
     });
-  }
-
-  function startHoldSwitch() {
-    longPressTimer.current = window.setTimeout(() => onSwitchTablet(), 1300);
-  }
-  function cancelHoldSwitch() {
-    if (longPressTimer.current != null) {
-      window.clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
-    }
   }
 
   const kid0 = findKid({ kids }, optMatch.sides[0].kidId);
@@ -164,10 +230,10 @@ export function TerritoryBoard({
   const stick0 = stickOf(optMatch.sides[0]);
   const stick1 = stickOf(optMatch.sides[1]);
   const oneFull = hasOneSideFilledAllHoles(optMatch);
+  const canInteract3D = optMatch.phase === "play" && timer.curtain === "none";
 
   return (
     <div className="t-3d-stage-root">
-      {/* 底层常驻全屏 3D 实木插板桌面（进场一步选人后零切换直接开玩！） */}
       <TactileBoard3D
         roller={optMatch.config.roller}
         pegsPerSide={optMatch.config.pegsPerSide}
@@ -179,17 +245,17 @@ export function TerritoryBoard({
         rollSeq={optMatch.rollSeq}
         showStickBeams={optMatch.showGuideBeams}
         alignTerritoryCompare={optMatch.phase === "finished" && alignFinished}
-        interactive={optMatch.phase === "play"}
+        interactive={canInteract3D}
         onPickupSfx={() => sound.sfxPickup()}
+        onTapStickHint={() => setToast("👆 按住木棍上的插钉，拖进自己地盘孔里 或 拖回旁边盘子哦！")}
         onRoll={(bySide) => dispatchOptimistic({ type: "roll", bySide })}
         onMovePeg={(side: SideIndex, from: PegZone, to: PegZone) =>
           dispatchOptimistic({ type: "move_peg", side, from, to })
         }
       />
 
-      {/* 顶部清爽双人信息栏（全正向，左右对应左席与右席小朋友） */}
+      {/* 顶部双人状态与倒计时栏 */}
       <header className="t-hud-topbar">
-        {/* 左席小朋友状态卡 */}
         <div className={`t-seat-hud side-${optMatch.sides[0].color}`}>
           <span className="t-seat-avatar" style={{ background: kid0?.color ?? "#ffe4e6" }}>
             {kid0?.animal ?? "🦔"}
@@ -213,21 +279,26 @@ export function TerritoryBoard({
           </button>
         </div>
 
-        {/* 中央共用状态与小工具（不遮挡 3D 骰子碟） */}
         <div className="t-center-hud">
           <button
             type="button"
             className="t-mini-pill"
-            onPointerDown={startHoldSwitch}
-            onPointerUp={cancelHoldSwitch}
-            onPointerLeave={cancelHoldSwitch}
-            title="长按切换平板号"
+            onPointerDown={onHoldSwitchStart}
+            onPointerUp={onHoldSwitchCancel}
+            onPointerLeave={onHoldSwitchCancel}
+            title="老师长按 3 秒切换平板编号"
           >
             <span className={`t-dot ${connected ? "on" : "off"}`} />
             {optMatch.tablet}号
           </button>
 
-          {optMatch.phase === "play" && (
+          {timer.status === "running" && (
+            <span className={`t-timer-pill ${remSec <= 30 ? "urgent" : ""}`}>
+              ⏱ {formatClock(remSec)}
+            </span>
+          )}
+
+          {canInteract3D && (
             <>
               <button
                 type="button"
@@ -252,7 +323,6 @@ export function TerritoryBoard({
           </button>
         </div>
 
-        {/* 右席小朋友状态卡 */}
         <div className={`t-seat-hud side-${optMatch.sides[1].color}`}>
           <button
             type="button"
@@ -277,8 +347,7 @@ export function TerritoryBoard({
         </div>
       </header>
 
-      {/* 左右木盘与上下地盘的轻量贴纸指引（不挡触控 pointer-events: none） */}
-      {optMatch.phase === "play" && (
+      {optMatch.phase === "play" && timer.curtain === "none" && (
         <>
           <div className={`t-dish-caption left color-${optMatch.sides[0].color}`}>
             <span>{optMatch.sides[0].color === "red" ? "🔴 左红钉盘" : "🟡 左黄钉盘"} ({optMatch.sides[0].dishCount})</span>
@@ -299,22 +368,21 @@ export function TerritoryBoard({
 
       {toast && <div className="t-floating-toast">{toast}</div>}
 
-      {/* 当一方已占满全部20孔，但木棍上还有未收回的插钉时，提供温馨提示 */}
-      {optMatch.phase === "play" && oneFull && (stick0 > 0 || stick1 > 0) && (
+      {optMatch.phase === "play" && timer.curtain === "none" && oneFull && (stick0 > 0 || stick1 > 0) && (
         <div className="t-bottom-finish-bar">
-          <span>🎉 插钉用完啦！请把木棍上的插钉拖回盘子里，或者：</span>
+          <span>🎉 插钉用完啦！把木棍上的插钉拖回盘子里，或者：</span>
           <button
             type="button"
             className="t-big-btn primary"
             onClick={() => dispatchOptimistic({ type: "finish_game" })}
           >
-            🏆 直接比地盘大小
+            🏆 完成并比地盘
           </button>
         </div>
       )}
 
-      {/* === 极简一步入座浮层（左右并排同向，点完两人头像即刻消失直接开玩！） === */}
-      {optMatch.phase === "seat" && (
+      {/* === 第一局极简一步入座浮层 === */}
+      {optMatch.phase === "seat" && timer.curtain === "none" && (
         <div className="t-seat-overlay">
           <SeatCard
             side={0}
@@ -353,8 +421,8 @@ export function TerritoryBoard({
         </div>
       )}
 
-      {/* === 本局结束：底部对比条（不遮挡中央 3D 地盘，方便两个孩子指着格子一起数！） === */}
-      {optMatch.phase === "finished" && (
+      {/* === 单组提前完成提示条 === */}
+      {optMatch.phase === "finished" && timer.curtain === "none" && (
         <div className="t-finish-dock">
           <div className="t-finish-summary">
             <span className="score-pill">
@@ -366,10 +434,10 @@ export function TerritoryBoard({
             </span>
             <span className="verdict">
               {planted0 === planted1
-                ? "🤝 两块地盘一样大！"
+                ? "🤝 一样大！等时间结束回座位分享哦"
                 : planted0 > planted1
-                  ? `🏆 ${kid0?.name ?? "左边"}地盘更大（多 ${planted0 - planted1} 格）！`
-                  : `🏆 ${kid1?.name ?? "右边"}地盘更大（多 ${planted1 - planted0} 格）！`}
+                  ? `🏆 ${kid0?.name ?? "左边"}多 ${planted0 - planted1} 格！`
+                  : `🏆 ${kid1?.name ?? "右边"}多 ${planted1 - planted0} 格！`}
             </span>
           </div>
           <button
@@ -380,8 +448,25 @@ export function TerritoryBoard({
               sound.sfxFanfare();
             }}
           >
-            {alignFinished ? "🔍 看我们原本插的位置" : "✨ 排队对齐比一比"}
+            {alignFinished ? "🔍 看原本插孔位置" : "✨ 排队对齐比一比"}
           </button>
+        </div>
+      )}
+
+      {/* === 教师倒计时到点 / 暂停联动锁屏帘（防止孩子继续戳平板，引导有序回座位看大屏回放！） === */}
+      {timer.curtain !== "none" && (
+        <div className="t-curtain-backdrop">
+          <div className="t-curtain-card">
+            <div className="curtain-icon">{timer.curtain === "timeup" ? "⏰" : "⏸"}</div>
+            <h2>
+              {timer.curtain === "timeup"
+                ? "时间到啦！请放下平板，回到小椅子上看大屏幕回放吧 🏆"
+                : "暂停一下！请小手离开平板，小眼睛看老师 👀"}
+            </h2>
+            <p className="curtain-sub">
+              你们这盘棋已经帮你们完整保存好啦（{kid0?.name ?? "左边"} <b>{planted0}</b> 格 : <b>{planted1}</b> 格 {kid1?.name ?? "右边"}）！
+            </p>
+          </div>
         </div>
       )}
     </div>
@@ -411,34 +496,6 @@ function SeatCard({
   const roleLabel = s.role === "paipai" ? "派派" : "麦麦";
   const colorLabel = s.color === "red" ? "红色插钉" : "黄色插钉";
 
-  if (match.preassigned) {
-    return (
-      <div className={`t-seat-card border-${s.color}`}>
-        <div className="t-seat-card-head">
-          <HedgehogSvg role={s.role} size={34} />
-          <span>{title} · {roleLabel}({colorLabel})</span>
-        </div>
-        <div className="t-seat-picked-box">
-          <span className="big-emoji" style={{ background: myKid?.color ?? "#eee" }}>
-            {myKid?.animal ?? "🙂"}
-          </span>
-          <div className="big-name">{myKid?.name ?? "小朋友"}</div>
-          {s.seated ? (
-            <div className="ready-pill">✓ 已就位，等旁边好朋友…</div>
-          ) : (
-            <button
-              type="button"
-              className="t-big-btn primary"
-              onClick={() => s.kidId && onPick(s.kidId)}
-            >
-              🙋 是我！坐好啦
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-
   if (s.seated && myKid) {
     return (
       <div className={`t-seat-card border-${s.color}`}>
@@ -452,9 +509,11 @@ function SeatCard({
           </span>
           <div className="big-name">{myKid.name}</div>
           <div className="ready-pill">✓ 选好啦，等旁边好朋友…</div>
-          <button type="button" className="t-mini-btn" onClick={onUnpick}>
-            点错了，重选
-          </button>
+          {!match.preassigned && (
+            <button type="button" className="t-mini-btn" onClick={onUnpick}>
+              点错了，重选
+            </button>
+          )}
         </div>
       </div>
     );

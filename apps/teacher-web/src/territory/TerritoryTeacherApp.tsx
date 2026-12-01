@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import {
+  applyTimerAction,
   createLesson,
   startGame as localStartGame,
   type GameNo,
@@ -8,9 +9,12 @@ import {
   type LessonStage,
   type LessonState,
   type TabletLockInfo,
-  type TeacherMatchAction
+  type TeacherMatchAction,
+  type TeacherTimerAction
 } from "@smart-classroom/territory-core";
 import { DemoStage, type DemoSyncPayload } from "./DemoStage";
+import { FinaleStage } from "./FinaleStage";
+import { IntroStage } from "./IntroStage";
 import { LotteryStage } from "./LotteryStage";
 import { MonitorGrid } from "./MonitorGrid";
 import { ReviewAndReport } from "./ReviewAndReport";
@@ -30,18 +34,20 @@ function getApiBase(): string {
 const isScreenMode = new URLSearchParams(window.location.search).get("screen") === "1";
 
 const STAGE_TABS: Array<{ id: LessonStage; label: string; icon: string }> = [
-  { id: "demo", label: "① 3D师生示范", icon: "🎬" },
-  { id: "game1", label: "② 第一局(骰子1-6)", icon: "🎲" },
-  { id: "lottery", label: "③ 3D抽签", icon: "🎡" },
-  { id: "game2", label: "④ 第二局(转盘1-7)", icon: "🌀" },
-  { id: "review", label: "⑤ 交流与3D回放", icon: "🏆" }
+  { id: "intro", label: "① 开场", icon: "🌟" },
+  { id: "demo", label: "② 示范", icon: "🎬" },
+  { id: "game1", label: "③ 第一局(1-6)", icon: "🎲" },
+  { id: "review1", label: "④ 一局回放", icon: "🔍" },
+  { id: "lottery", label: "⑤ 抽签签到", icon: "🎡" },
+  { id: "game2", label: "⑥ 第二局(1-7)", icon: "🌀" },
+  { id: "review2", label: "⑦ 二局回放", icon: "🏆" },
+  { id: "finale", label: "⑧ 总结升华", icon: "🌈" }
 ];
 
 export default function TerritoryTeacherApp() {
-  // 首屏立即用本地默认 20 颗状态秒开界面，不等远程连接建立！
   const [lesson, setLesson] = useState<LessonState>(() => createLesson(Date.now()));
-  /** 0ms 乐观切页：点顶部标签立即切换本地视图，彻底根除“点一个页面卡顿很久” */
-  const [uiStage, setUiStage] = useState<LessonStage>("demo");
+  const [uiStage, setUiStage] = useState<LessonStage>("intro");
+  const [serverTimeOffset, setServerTimeOffset] = useState<number>(0);
   const [onlineTablets, setOnlineTablets] = useState<Record<number, boolean>>({});
   const [tabletLocks, setTabletLocks] = useState<Record<number, TabletLockInfo>>({});
   const [connected, setConnected] = useState(false);
@@ -59,11 +65,21 @@ export default function TerritoryTeacherApp() {
     });
     socketRef.current = socket;
 
-    const applyServerLesson = (srvLesson: LessonState) => {
+    const applyServerLesson = (srvLesson: LessonState, srvTime?: number) => {
       setLesson(srvLesson);
-      const srvStage: LessonStage = srvLesson.stage === "lobby" ? "demo" : srvLesson.stage;
+      if (typeof srvTime === "number") {
+        setServerTimeOffset(srvTime - Date.now());
+      }
+      const normStage: LessonStage =
+        srvLesson.stage === "lobby"
+          ? "intro"
+          : srvLesson.stage === "review"
+            ? "review1"
+            : srvLesson.stage === "ended"
+              ? "finale"
+              : srvLesson.stage;
       if (isScreenMode || Date.now() > pendingStageUntilRef.current) {
-        setUiStage(srvStage);
+        setUiStage(normStage);
       }
     };
 
@@ -77,9 +93,10 @@ export default function TerritoryTeacherApp() {
           onlineTablets?: Record<number, boolean>;
           tabletLocks?: Record<number, TabletLockInfo>;
           demoState?: DemoSyncPayload;
+          serverTime?: number;
         }) => {
           if (res?.ok && res.lesson) {
-            applyServerLesson(res.lesson);
+            applyServerLesson(res.lesson, res.serverTime);
             if (res.onlineTablets) setOnlineTablets(res.onlineTablets);
             if (res.tabletLocks) setTabletLocks(res.tabletLocks);
             if (res.demoState) setDemoExternal(res.demoState);
@@ -95,8 +112,13 @@ export default function TerritoryTeacherApp() {
     socket.on("disconnect", () => setConnected(false));
     socket.on(
       "server:lesson_state",
-      (p: { lesson: LessonState; onlineTablets: Record<number, boolean>; tabletLocks?: Record<number, TabletLockInfo> }) => {
-        applyServerLesson(p.lesson);
+      (p: {
+        lesson: LessonState;
+        onlineTablets: Record<number, boolean>;
+        tabletLocks?: Record<number, TabletLockInfo>;
+        serverTime?: number;
+      }) => {
+        applyServerLesson(p.lesson, p.serverTime);
         setOnlineTablets(p.onlineTablets);
         if (p.tabletLocks) setTabletLocks(p.tabletLocks);
       }
@@ -107,6 +129,10 @@ export default function TerritoryTeacherApp() {
     socket.on("server:demo_state", (payload: DemoSyncPayload) => {
       setDemoExternal(payload);
     });
+    socket.on("server:timer_timeup", () => {
+      teacherSound.sfxFanfare();
+      teacherSound.speakText("时间到啦！请小朋友们放下平板，回到小椅子上看大屏幕吧！");
+    });
 
     if (socket.connected) join();
     return () => {
@@ -116,8 +142,11 @@ export default function TerritoryTeacherApp() {
   }, []);
 
   const emit = useCallback((event: string, payload: Record<string, unknown> = {}) => {
-    socketRef.current?.emit(event, payload, (res: { ok?: boolean; lesson?: LessonState }) => {
-      if (res?.ok && res.lesson) setLesson(res.lesson);
+    socketRef.current?.emit(event, payload, (res: { ok?: boolean; lesson?: LessonState; serverTime?: number }) => {
+      if (res?.ok && res.lesson) {
+        setLesson(res.lesson);
+        if (typeof res.serverTime === "number") setServerTimeOffset(res.serverTime - Date.now());
+      }
     });
   }, []);
 
@@ -125,16 +154,23 @@ export default function TerritoryTeacherApp() {
     socketRef.current?.emit("teacher:demo_state", payload);
   }, []);
 
+  function sendTimerAction(action: TeacherTimerAction) {
+    setLesson((prev) => ({
+      ...prev,
+      timer: applyTimerAction(prev.timer, action, Date.now() + serverTimeOffset)
+    }));
+    emit("teacher:timer_action", { action });
+  }
+
   function goStage(target: LessonStage) {
     teacherSound.unlock();
-    // 0ms 本地乐观切页！
     pendingStageUntilRef.current = Date.now() + 2500;
 
     if (target === "game1") {
       setUiStage("game1");
       if (lesson.currentGame !== 1 || Object.keys(lesson.matches).length === 0) {
-        setLesson((prev) => localStartGame(prev, 1, Date.now()));
-        emit("teacher:start_game", { gameNo: 1 });
+        setLesson((prev) => localStartGame(prev, 1, Date.now(), false));
+        emit("teacher:start_game", { gameNo: 1, autoStartTimer: false });
         return;
       }
       emit("teacher:set_stage", { stage: "game1" });
@@ -149,8 +185,8 @@ export default function TerritoryTeacherApp() {
           return;
         }
         setUiStage("game2");
-        setLesson((prev) => localStartGame(prev, 2, Date.now()));
-        emit("teacher:start_game", { gameNo: 2 });
+        setLesson((prev) => localStartGame(prev, 2, Date.now(), true));
+        emit("teacher:start_game", { gameNo: 2, autoStartTimer: true });
         return;
       }
       setUiStage("game2");
@@ -162,12 +198,12 @@ export default function TerritoryTeacherApp() {
     emit("teacher:set_stage", { stage: target });
   }
 
-  function startGame(gameNo: GameNo) {
+  function startGame(gameNo: GameNo, autoStartTimer = false) {
     teacherSound.unlock();
     pendingStageUntilRef.current = Date.now() + 2500;
     setUiStage(gameNo === 1 ? "game1" : "game2");
-    setLesson((prev) => localStartGame(prev, gameNo, Date.now()));
-    emit("teacher:start_game", { gameNo });
+    setLesson((prev) => localStartGame(prev, gameNo, Date.now(), autoStartTimer));
+    emit("teacher:start_game", { gameNo, autoStartTimer });
   }
 
   function toggleMute() {
@@ -184,7 +220,8 @@ export default function TerritoryTeacherApp() {
     }
   }
 
-  const activeStage: LessonStage = uiStage === "lobby" ? "demo" : uiStage;
+  const activeStage: LessonStage =
+    uiStage === "lobby" ? "intro" : uiStage === "review" ? "review1" : uiStage === "ended" ? "finale" : uiStage;
   const onlineCount = Object.values(onlineTablets).filter(Boolean).length;
 
   return (
@@ -197,7 +234,7 @@ export default function TerritoryTeacherApp() {
               <div className="title">第16课《占地盘》</div>
               <div className="sub">
                 <span className={`th-dot ${connected ? "on" : "off"}`} />
-                {connected ? `已连接 · ${onlineCount}/${lesson.tabletCount} 台平板在线 · 每方${lesson.pegsPerSide}钉` : "本地就绪 · 连接服务器中…"}
+                {connected ? `${onlineCount}/${lesson.tabletCount}平板在线 · ${lesson.pegsPerSide}钉` : "连接中…"}
               </div>
             </div>
           </div>
@@ -224,18 +261,26 @@ export default function TerritoryTeacherApp() {
               ⛶
             </button>
             <button type="button" className="th-chip light" onClick={() => setShowSettings(true)}>
-              👩‍🏫 名单与设置
+              👩‍🏫 设置
             </button>
           </div>
         </header>
       )}
 
       <main className="th-main">
+        {activeStage === "intro" && (
+          <IntroStage
+            pegsPerSide={lesson.pegsPerSide}
+            onNextToDemo={() => goStage("demo")}
+            readOnly={isScreenMode}
+          />
+        )}
+
         {activeStage === "demo" && (
           <DemoStage
             pegsPerSide={lesson.pegsPerSide}
             onSync={syncDemo}
-            onStartGame1={() => startGame(1)}
+            onStartGame1={() => startGame(1, false)}
             onStartGame2={() => goStage("lottery")}
             readOnly={isScreenMode}
             externalState={demoExternal}
@@ -245,13 +290,28 @@ export default function TerritoryTeacherApp() {
         {activeStage === "game1" && (
           <MonitorGrid
             lesson={lesson}
+            serverTimeOffset={serverTimeOffset}
             onlineTablets={onlineTablets}
             tabletLocks={tabletLocks}
+            onTimerAction={sendTimerAction}
             onMatchAction={(tablet, action: TeacherMatchAction) => emit("teacher:match_action", { tablet, action })}
             onReleaseTablet={(tablet) => emit("teacher:release_tablet", { tablet })}
-            onEndAll={() => emit("teacher:end_all")}
+            onNextStage={() => goStage("review1")}
+            nextStageLabel="去一局回放解析 🔍 →"
+          />
+        )}
+
+        {activeStage === "review1" && (
+          <ReviewAndReport
+            lesson={lesson}
+            defaultFilterGame={1}
+            onSetFocus={(focus) => {
+              setLesson((prev) => ({ ...prev, reviewFocus: focus }));
+              emit("teacher:set_review_focus", { focus });
+            }}
             onNextStage={() => goStage("lottery")}
-            nextStageLabel="去 3D 抽签（换对手）→"
+            nextStageLabel="去 3D 抽签挑战 7 以内 🎡 →"
+            readOnly={isScreenMode}
           />
         )}
 
@@ -260,7 +320,7 @@ export default function TerritoryTeacherApp() {
             lesson={lesson}
             onDraw={() => emit("teacher:draw_lottery")}
             onSwap={(kidA, kidB) => emit("teacher:swap_lottery", { kidA, kidB })}
-            onStartGame2={() => startGame(2)}
+            onStartGame2={(autoTimer) => startGame(2, autoTimer)}
             readOnly={isScreenMode}
           />
         )}
@@ -268,25 +328,33 @@ export default function TerritoryTeacherApp() {
         {activeStage === "game2" && (
           <MonitorGrid
             lesson={lesson}
+            serverTimeOffset={serverTimeOffset}
             onlineTablets={onlineTablets}
             tabletLocks={tabletLocks}
+            onTimerAction={sendTimerAction}
             onMatchAction={(tablet, action: TeacherMatchAction) => emit("teacher:match_action", { tablet, action })}
             onReleaseTablet={(tablet) => emit("teacher:release_tablet", { tablet })}
-            onEndAll={() => emit("teacher:end_all")}
-            onNextStage={() => goStage("review")}
-            nextStageLabel="进入交流与 3D 回放 →"
+            onNextStage={() => goStage("review2")}
+            nextStageLabel="去二局回放点评 🏆 →"
           />
         )}
 
-        {(activeStage === "review" || activeStage === "ended") && (
+        {activeStage === "review2" && (
           <ReviewAndReport
             lesson={lesson}
+            defaultFilterGame={2}
             onSetFocus={(focus) => {
               setLesson((prev) => ({ ...prev, reviewFocus: focus }));
               emit("teacher:set_review_focus", { focus });
             }}
+            onNextStage={() => goStage("finale")}
+            nextStageLabel="进入总结升华 🌈 →"
             readOnly={isScreenMode}
           />
+        )}
+
+        {activeStage === "finale" && (
+          <FinaleStage lesson={lesson} readOnly={isScreenMode} />
         )}
       </main>
 
@@ -301,7 +369,10 @@ export default function TerritoryTeacherApp() {
             }));
             emit("teacher:update_settings", patch);
           }}
-          onReset={(keepKids) => emit("teacher:reset_lesson", { keepKids })}
+          onReset={(keepKids) => {
+            setUiStage("intro");
+            emit("teacher:reset_lesson", { keepKids });
+          }}
           onClose={() => setShowSettings(false)}
         />
       )}

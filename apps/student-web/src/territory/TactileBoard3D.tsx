@@ -23,6 +23,7 @@ export interface TactileBoard3DProps {
   onRoll?: (bySide: SideIndex | null) => void;
   onMovePeg?: (side: SideIndex, from: PegZone, to: PegZone) => void;
   onPickupSfx?: () => void;
+  onTapStickHint?: () => void;
 }
 
 const RED_HEX = 0xe53935;
@@ -732,9 +733,9 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
       }
       // 3) 拖向自己的地盘孔区 -> 精确吸附手指下方最近的空孔！
       const inMyTerr =
-        wx >= -4.15 &&
-        wx <= 4.15 &&
-        (side === 0 ? wz >= 1.48 && wz <= 3.35 : wz >= -2.25 && wz <= -0.38);
+        wx >= -4.25 &&
+        wx <= 4.25 &&
+        (side === 0 ? wz >= 1.32 && wz <= 3.68 : wz >= -2.58 && wz <= -0.22);
       if (inMyTerr) {
         let bestHole = -1;
         let bestD = Infinity;
@@ -892,6 +893,11 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
           });
           p.onMovePeg?.(drag.side, { zone: "dish" }, { zone: "stick", index: nextSlot });
         }
+        return;
+      }
+
+      if (drag.maxDist < 0.32 && drag.from.zone === "stick") {
+        p.onTapStickHint?.();
         return;
       }
 
