@@ -204,7 +204,6 @@ export class TerritoryStore {
       return { ok: false, error: res.error };
     }
     this.lesson.matches[tablet] = res.state;
-    archiveCurrent(this.lesson);
     touch(this.lesson, now);
     this.logEvent(actor, `match:${action.type}`, { tablet, action, phase: res.state.phase, roundNo: res.state.roundNo });
     void this.persistSnapshot();
@@ -372,11 +371,33 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     return out;
   }
 
-  function broadcastTeachers() {
+  let teacherTimer: ReturnType<typeof setTimeout> | null = null;
+  let teacherLastSent = 0;
+
+  function broadcastTeachersNow() {
+    if (teacherTimer) {
+      clearTimeout(teacherTimer);
+      teacherTimer = null;
+    }
+    teacherLastSent = Date.now();
     nsp.to("teachers").emit("server:lesson_state", {
       lesson: store.getLesson(),
       onlineTablets: getOnlineMap()
     });
+  }
+
+  function broadcastTeachers() {
+    const elapsed = Date.now() - teacherLastSent;
+    if (elapsed >= 120) {
+      broadcastTeachersNow();
+      return;
+    }
+    if (!teacherTimer) {
+      teacherTimer = setTimeout(() => {
+        teacherTimer = null;
+        broadcastTeachersNow();
+      }, 120 - elapsed);
+    }
   }
 
   function broadcastAllTablets() {
@@ -391,7 +412,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
   }
 
   function broadcastEveryone() {
-    broadcastTeachers();
+    broadcastTeachersNow();
     broadcastAllTablets();
   }
 
@@ -470,7 +491,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
 
     socket.on("teacher:set_review_focus", (payload: { focus: { gameNo: GameNo; tablet: number } | null }, ack?: Ack) => {
       store.setReviewFocus(payload?.focus ?? null);
-      broadcastTeachers();
+      broadcastTeachersNow();
       ack?.({ ok: true, lesson: store.getLesson() });
     });
 
@@ -488,7 +509,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       const res = store.applyMatchAction(tablet, payload.action, "teacher");
       if (!res.ok) return ack?.(res);
       broadcastTablet(tablet);
-      broadcastTeachers();
+      broadcastTeachersNow();
       ack?.({ ok: true, lesson: store.getLesson() });
     });
 
