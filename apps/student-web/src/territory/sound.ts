@@ -2,6 +2,22 @@ import { VOICE_PROMPTS, type VoiceKey } from "@smart-classroom/territory-core";
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 
+const HOT_KEYS: VoiceKey[] = [
+  "rolled_prefix",
+  "spun_prefix",
+  "n1",
+  "n2",
+  "n3",
+  "n4",
+  "n5",
+  "n6",
+  "n7",
+  "pick_kid",
+  "confirm_kid",
+  "final_start",
+  "final_done"
+];
+
 class SoundManager {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -9,6 +25,8 @@ class SoundManager {
   private queue: Array<{ url: string; fallbackText: string }> = [];
   private playing = false;
   private playGen = 0;
+  private blobCache = new Map<string, string>();
+  private preloaded = false;
 
   setMuted(m: boolean) {
     this.muted = m;
@@ -26,9 +44,35 @@ class SoundManager {
       if (this.ctx && this.ctx.state === "suspended") {
         void this.ctx.resume();
       }
+      if (!this.preloaded) {
+        this.preloaded = true;
+        this.preloadHotVoices();
+      }
     } catch {
       // ignore
     }
+  }
+
+  /** 后台低优静默预缓存高频短语音，避免每次掷骰现拉网络导致延迟 */
+  private preloadHotVoices() {
+    let idx = 0;
+    const step = () => {
+      if (idx >= HOT_KEYS.length) return;
+      const key = HOT_KEYS[idx++];
+      const rawUrl = `${API_BASE}/territory/audio/${key}.mp3`;
+      fetch(rawUrl)
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((b) => {
+          if (b && b.size > 100) {
+            this.blobCache.set(rawUrl, URL.createObjectURL(b));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          window.setTimeout(step, 120);
+        });
+    };
+    window.setTimeout(step, 300);
   }
 
   stopVoice() {
@@ -110,7 +154,8 @@ class SoundManager {
   private playAudioUrl(url: string, gen: number): Promise<boolean> {
     return new Promise((resolve) => {
       if (gen !== this.playGen || this.muted) return resolve(true);
-      const audio = new Audio(url);
+      const effectiveUrl = this.blobCache.get(url) ?? url;
+      const audio = new Audio(effectiveUrl);
       this.currentAudio = audio;
       let settled = false;
       const done = (ok: boolean) => {
@@ -119,9 +164,7 @@ class SoundManager {
         if (this.currentAudio === audio) this.currentAudio = null;
         resolve(ok);
       };
-      audio.onended = () => done(true);
-      audio.onerror = () => done(false);
-      const timer = window.setTimeout(() => done(false), 9000);
+      const timer = window.setTimeout(() => done(false), 4500);
       const cleanup = (ok: boolean) => {
         window.clearTimeout(timer);
         done(ok);
@@ -143,9 +186,9 @@ class SoundManager {
       try {
         const u = new SpeechSynthesisUtterance(text);
         u.lang = "zh-CN";
-        u.rate = 0.96;
-        u.pitch = 1.1;
-        const timer = window.setTimeout(() => resolve(), 5500);
+        u.rate = 0.98;
+        u.pitch = 1.08;
+        const timer = window.setTimeout(() => resolve(), 4000);
         u.onend = () => {
           window.clearTimeout(timer);
           resolve();
@@ -161,7 +204,6 @@ class SoundManager {
     });
   }
 
-  // --- Synthesized Web Audio sound effects ---
   private tone(freq: number, dur: number, type: OscillatorType = "sine", gainVal = 0.16, delay = 0) {
     if (this.muted) return;
     this.unlock();
@@ -174,7 +216,7 @@ class SoundManager {
       osc.type = type;
       osc.frequency.setValueAtTime(freq, t0);
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(gainVal, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(gainVal, t0 + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
       osc.connect(g);
       g.connect(ctx.destination);
@@ -185,25 +227,48 @@ class SoundManager {
     }
   }
 
+  /** 从侧边木盘拿起一颗插钉的轻快木声 */
+  sfxPickup() {
+    this.tone(520, 0.055, "triangle", 0.16);
+    this.tone(780, 0.045, "sine", 0.09, 0.015);
+  }
+
+  /** 插钉摆上中间木棍凹槽的清脆“啪嗒”声 */
+  sfxStickSnap(slotIdx = 0) {
+    this.tone(430 + slotIdx * 38, 0.08, "triangle", 0.22);
+    this.tone(690 + slotIdx * 44, 0.05, "sine", 0.12, 0.02);
+  }
+
+  /** 插钉插进地盘木孔的饱满“笃！”入孔声 */
+  sfxHolePlug(count = 0) {
+    const scale = [523.25, 587.33, 659.25, 698.46, 783.99, 880, 987.77, 1046.5];
+    const f = scale[count % scale.length];
+    this.tone(240, 0.06, "triangle", 0.2);
+    this.tone(f, 0.13, "sine", 0.2, 0.018);
+  }
+
+  /** 插钉收回旁边木盘的“叮咚”落盘声 */
+  sfxReturnDish() {
+    this.tone(360, 0.07, "triangle", 0.18);
+    this.tone(285, 0.09, "sine", 0.14, 0.03);
+  }
+
   sfxPop(pitchBoost = 0) {
-    this.tone(420 + pitchBoost * 36, 0.09, "triangle", 0.22);
-    this.tone(680 + pitchBoost * 45, 0.06, "sine", 0.12, 0.02);
+    this.sfxStickSnap(pitchBoost);
   }
 
   sfxRemove() {
-    this.tone(300, 0.08, "triangle", 0.16);
-    this.tone(220, 0.07, "sine", 0.1, 0.02);
+    this.sfxReturnDish();
   }
 
   sfxTick(step = 0) {
-    this.tone(760 + (step % 4) * 55, 0.04, "triangle", 0.12);
+    this.tone(740 + (step % 5) * 55, 0.038, "triangle", 0.13);
   }
 
-  sfxPlant(index = 0) {
-    const scale = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
-    const f = scale[index % scale.length];
-    this.tone(f, 0.14, "sine", 0.2);
-    this.tone(f * 1.5, 0.09, "triangle", 0.08, 0.03);
+  sfxDiceClatter() {
+    [0, 0.09, 0.19, 0.31, 0.45, 0.58].forEach((d, idx) => {
+      this.tone(580 + (idx % 3) * 110, 0.04, "triangle", 0.14, d);
+    });
   }
 
   sfxFanfare() {
@@ -214,8 +279,8 @@ class SoundManager {
   }
 
   sfxGentleOops() {
-    this.tone(370, 0.16, "sine", 0.16, 0);
-    this.tone(311, 0.22, "sine", 0.15, 0.14);
+    this.tone(370, 0.14, "sine", 0.15, 0);
+    this.tone(311, 0.18, "sine", 0.14, 0.12);
   }
 }
 

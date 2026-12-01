@@ -2,6 +2,23 @@ import { VOICE_PROMPTS, type VoiceKey } from "@smart-classroom/territory-core";
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 
+const HOT_KEYS: VoiceKey[] = [
+  "rolled_prefix",
+  "spun_prefix",
+  "n1",
+  "n2",
+  "n3",
+  "n4",
+  "n5",
+  "n6",
+  "n7",
+  "final_start",
+  "lottery_start",
+  "lottery_done",
+  "game2_intro",
+  "review_start"
+];
+
 class TeacherSoundManager {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -9,6 +26,8 @@ class TeacherSoundManager {
   private queue: Array<{ url: string; fallbackText: string }> = [];
   private playing = false;
   private playGen = 0;
+  private blobCache = new Map<string, string>();
+  private preloaded = false;
 
   setMuted(m: boolean) {
     this.muted = m;
@@ -24,9 +43,32 @@ class TeacherSoundManager {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!this.ctx && AC) this.ctx = new AC();
       if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume();
+      if (!this.preloaded) {
+        this.preloaded = true;
+        this.preloadHotVoices();
+      }
     } catch {
       // ignore
     }
+  }
+
+  private preloadHotVoices() {
+    let idx = 0;
+    const step = () => {
+      if (idx >= HOT_KEYS.length) return;
+      const key = HOT_KEYS[idx++];
+      const rawUrl = `${API_BASE}/territory/audio/${key}.mp3`;
+      fetch(rawUrl)
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((b) => {
+          if (b && b.size > 100) this.blobCache.set(rawUrl, URL.createObjectURL(b));
+        })
+        .catch(() => {})
+        .finally(() => {
+          window.setTimeout(step, 120);
+        });
+    };
+    window.setTimeout(step, 300);
   }
 
   stopVoice() {
@@ -87,7 +129,8 @@ class TeacherSoundManager {
   private playAudioUrl(url: string, gen: number): Promise<boolean> {
     return new Promise((resolve) => {
       if (gen !== this.playGen || this.muted) return resolve(true);
-      const audio = new Audio(url);
+      const effectiveUrl = this.blobCache.get(url) ?? url;
+      const audio = new Audio(effectiveUrl);
       this.currentAudio = audio;
       let settled = false;
       const done = (ok: boolean) => {
@@ -96,7 +139,7 @@ class TeacherSoundManager {
         if (this.currentAudio === audio) this.currentAudio = null;
         resolve(ok);
       };
-      const timer = window.setTimeout(() => done(false), 9000);
+      const timer = window.setTimeout(() => done(false), 4500);
       audio.onended = () => {
         window.clearTimeout(timer);
         done(true);
@@ -116,9 +159,9 @@ class TeacherSoundManager {
       try {
         const u = new SpeechSynthesisUtterance(text);
         u.lang = "zh-CN";
-        u.rate = 0.96;
+        u.rate = 0.98;
         u.pitch = 1.08;
-        const timer = window.setTimeout(() => resolve(), 6000);
+        const timer = window.setTimeout(() => resolve(), 4000);
         u.onend = () => {
           window.clearTimeout(timer);
           resolve();
@@ -146,7 +189,7 @@ class TeacherSoundManager {
       osc.type = type;
       osc.frequency.setValueAtTime(freq, t0);
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(gainVal, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(gainVal, t0 + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
       osc.connect(g);
       g.connect(ctx.destination);
@@ -157,9 +200,36 @@ class TeacherSoundManager {
     }
   }
 
+  sfxPickup() {
+    this.tone(520, 0.055, "triangle", 0.16);
+    this.tone(780, 0.045, "sine", 0.09, 0.015);
+  }
+
+  sfxStickSnap(slotIdx = 0) {
+    this.tone(430 + slotIdx * 38, 0.08, "triangle", 0.22);
+    this.tone(690 + slotIdx * 44, 0.05, "sine", 0.12, 0.02);
+  }
+
+  sfxHolePlug(count = 0) {
+    const scale = [523.25, 587.33, 659.25, 698.46, 783.99, 880, 987.77, 1046.5];
+    const f = scale[count % scale.length];
+    this.tone(240, 0.06, "triangle", 0.2);
+    this.tone(f, 0.13, "sine", 0.2, 0.018);
+  }
+
+  sfxReturnDish() {
+    this.tone(360, 0.07, "triangle", 0.18);
+    this.tone(285, 0.09, "sine", 0.14, 0.03);
+  }
+
+  sfxDiceClatter() {
+    [0, 0.09, 0.19, 0.31, 0.45, 0.58].forEach((d, idx) => {
+      this.tone(580 + (idx % 3) * 110, 0.04, "triangle", 0.14, d);
+    });
+  }
+
   sfxPop(pitch = 0) {
-    this.tone(440 + pitch * 42, 0.09, "triangle", 0.22);
-    this.tone(700 + pitch * 50, 0.06, "sine", 0.12, 0.02);
+    this.sfxStickSnap(pitch);
   }
 
   sfxTick(step = 0) {

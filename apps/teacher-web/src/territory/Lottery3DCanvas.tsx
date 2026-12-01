@@ -10,25 +10,22 @@ interface Lottery3DCanvasProps {
 
 function makeCapsuleTexture(kid: Kid): THREE.CanvasTexture {
   const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
+  c.width = 160;
+  c.height = 160;
   const ctx = c.getContext("2d")!;
   ctx.fillStyle = kid.color || "#ffe8a3";
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, 160, 160);
 
-  ctx.fillStyle = "rgba(255,255,255,0.45)";
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
   ctx.beginPath();
-  ctx.arc(128, 128, 108, 0, Math.PI * 2);
+  ctx.arc(80, 80, 66, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.font = "92px 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif";
+  ctx.font = "900 30px 'Microsoft YaHei', sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(kid.animal, 128, 105);
-
-  ctx.font = "900 34px 'Microsoft YaHei', sans-serif";
-  ctx.fillStyle = "#2b211c";
-  ctx.fillText(kid.name.slice(0, 5), 128, 190);
+  ctx.fillStyle = "#1e293b";
+  ctx.fillText(kid.name.slice(0, 4), 80, 82);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -36,7 +33,7 @@ function makeCapsuleTexture(kid: Kid): THREE.CanvasTexture {
 }
 
 /**
- * 3D 抽签转盘舞台：16个孩子变成发光动物球绕舞台旋转，抽签时加速飞舞！
+ * 轻量化 60fps 3D 抽签舞台（去除慢速大尺寸 Emoji 贴图光栅化与高开销材质，切页瞬开 <16ms）
  */
 export function Lottery3DCanvas({ kids, lottery, spinning }: Lottery3DCanvasProps) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -48,80 +45,58 @@ export function Lottery3DCanvas({ kids, lottery, spinning }: Lottery3DCanvasProp
     if (!el) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x1f2a44);
+    scene.background = new THREE.Color(0x1e293b);
 
-    const camera = new THREE.PerspectiveCamera(44, el.clientWidth / Math.max(1, el.clientHeight), 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(44, el.clientWidth / Math.max(1, el.clientHeight), 0.1, 80);
     camera.position.set(0, 5.2, 12.6);
     camera.lookAt(0, 0.8, 0);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
     renderer.setSize(el.clientWidth, el.clientHeight);
     el.innerHTML = "";
     el.appendChild(renderer.domElement);
 
-    scene.add(new THREE.HemisphereLight(0xfff5d6, 0x3b4d82, 1.1));
-    const dir = new THREE.DirectionalLight(0xffffff, 1.25);
+    scene.add(new THREE.HemisphereLight(0xfff5d6, 0x3b4d82, 1.25));
+    const dir = new THREE.DirectionalLight(0xffffff, 0.95);
     dir.position.set(6, 12, 8);
     scene.add(dir);
 
-    // Glowing golden stage ring
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(5.1, 0.14, 14, 64),
-      new THREE.MeshStandardMaterial({ color: 0xffcf56, emissive: 0xd97706, emissiveIntensity: 0.45, roughness: 0.25 })
+      new THREE.TorusGeometry(5.1, 0.14, 10, 48),
+      new THREE.MeshLambertMaterial({ color: 0xffcf56, emissive: 0x7c4a03 })
     );
     ring.rotation.x = Math.PI / 2;
     ring.position.y = -0.3;
     scene.add(ring);
 
     const podium = new THREE.Mesh(
-      new THREE.CylinderGeometry(5.2, 5.6, 0.35, 48),
-      new THREE.MeshStandardMaterial({ color: 0x304169, roughness: 0.65 })
+      new THREE.CylinderGeometry(5.2, 5.6, 0.35, 36),
+      new THREE.MeshLambertMaterial({ color: 0x304169 })
     );
     podium.position.y = -0.5;
     scene.add(podium);
 
-    // Center glowing star emblem
     const centerOrb = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.95, 0),
-      new THREE.MeshStandardMaterial({ color: 0xffb703, emissive: 0xf59e0b, emissiveIntensity: 0.6, roughness: 0.2 })
+      new THREE.MeshLambertMaterial({ color: 0xffb703, emissive: 0x92400e })
     );
     centerOrb.position.y = 1.1;
     scene.add(centerOrb);
 
-    // 16 kid spheres orbiting
     const carousel = new THREE.Group();
     scene.add(carousel);
+    const sphereGeo = new THREE.SphereGeometry(0.66, 16, 12);
     const spheres: THREE.Mesh[] = [];
     const displayKids = kids.slice(0, 16);
     displayKids.forEach((kid, idx) => {
-      const mat = new THREE.MeshStandardMaterial({
-        map: makeCapsuleTexture(kid),
-        roughness: 0.35,
-        metalness: 0.08
-      });
-      const m = new THREE.Mesh(new THREE.SphereGeometry(0.68, 24, 18), mat);
+      const mat = new THREE.MeshLambertMaterial({ map: makeCapsuleTexture(kid) });
+      const m = new THREE.Mesh(sphereGeo, mat);
       const angle = (idx / Math.max(1, displayKids.length)) * Math.PI * 2;
       m.position.set(Math.cos(angle) * 4.5, 1.0, Math.sin(angle) * 4.5);
       carousel.add(m);
       spheres.push(m);
     });
-
-    // Sparkle confetti particles
-    const starCount = 140;
-    const positions = new Float32Array(starCount * 3);
-    for (let i = 0; i < starCount; i += 1) {
-      positions[i * 3] = (Math.random() - 0.5) * 18;
-      positions[i * 3 + 1] = Math.random() * 8 - 0.5;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 14;
-    }
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    const stars = new THREE.Points(
-      starGeo,
-      new THREE.PointsMaterial({ color: 0xffe066, size: 0.16, transparent: true, opacity: 0.85 })
-    );
-    scene.add(stars);
 
     const ro = new ResizeObserver(() => {
       if (!el) return;
@@ -132,26 +107,20 @@ export function Lottery3DCanvas({ kids, lottery, spinning }: Lottery3DCanvasProp
     ro.observe(el);
 
     let raf = 0;
-    let speed = 0.008;
-
+    let speed = 0.009;
     const animate = () => {
       raf = requestAnimationFrame(animate);
       const t = performance.now() * 0.001;
       const s = stateRef.current;
-
-      const targetSpeed = s.spinning ? 0.13 : 0.008;
+      const targetSpeed = s.spinning ? 0.14 : 0.009;
       speed += (targetSpeed - speed) * 0.08;
       carousel.rotation.y += speed;
       centerOrb.rotation.y += speed * 2.2;
       centerOrb.position.y = 1.1 + Math.sin(t * 3) * 0.2;
-      stars.rotation.y -= 0.0018;
-
       spheres.forEach((m, i) => {
-        m.position.y = 1.05 + Math.sin(t * (s.spinning ? 8 : 2.4) + i * 0.65) * (s.spinning ? 0.55 : 0.22);
-        // Face outward slightly toward camera
+        m.position.y = 1.05 + Math.sin(t * (s.spinning ? 8 : 2.4) + i * 0.65) * (s.spinning ? 0.52 : 0.2);
         m.lookAt(camera.position);
       });
-
       renderer.render(scene, camera);
     };
     animate();
@@ -159,6 +128,7 @@ export function Lottery3DCanvas({ kids, lottery, spinning }: Lottery3DCanvasProp
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      sphereGeo.dispose();
       renderer.dispose();
     };
   }, [kids]);

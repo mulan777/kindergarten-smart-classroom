@@ -1,48 +1,40 @@
 /**
- * 占地盘（第16课 感知数的大小关系——7以内）共享类型
+ * 第16课《占地盘》（感知数的大小关系——7以内）核心类型 v2
  *
- * 一台平板 = 一局 (Match) = 两个座位 (side 0 在屏幕下半，side 1 在屏幕上半、旋转180°)。
- * 第一局：数字骰子 1–6；第二局：数字转盘 1–7。除此之外规则和界面完全一样。
+ * 核心设计：
+ * - 左右双人并坐（side 0 = 左席·默认红钉派派，side 1 = 右席·默认黄钉麦麦），全屏正向无 180° 倒置。
+ * - 极简一步入座（"seat" -> "play" -> "finished"），无繁琐选角色/选颜色/定先手向导。
+ * - 真实教具物理守恒：每方 pegsPerSide 颗插钉（默认 20 颗，2×10 孔），严格分布在
+ *   旁边木盘 (dishCount) + 中间木棍比对槽 (stickSlots[7]) + 自己地盘孔位 (holes[20])。
+ * - 格子级事件溯源 (GridEvent[])：精确记录每一次掷数与每一颗插钉在盘子/木棍槽/地盘具体孔位之间的移动，
+ *   支持教师端实时格子镜像、多底板真实孔位对比墙与全过程 3D 逐轮/逐步回放。
  */
 
 export type SideIndex = 0 | 1;
 export type Role = "paipai" | "maimai";
 export type PegColor = "red" | "yellow";
 export type RollerKind = "dice" | "spinner";
-/** 站在自己这一方说："我多 / 一样多 / 我少" */
-export type Judgement = "me_more" | "same" | "me_less";
+export type GameNo = 1 | 2;
 
 export type MatchPhase =
-  | "pick_kid" // 点自己的头像（第一局自选；第二局抽签后确认"我来了"）
-  | "pick_role" // 选派派 / 麦麦
-  | "pick_color" // 选红色 / 黄色插钉
-  | "pick_first" // 谁先掷
-  | "roll" // turn 方掷骰 / 转转盘
-  | "take" // turn 方按数取插钉，放到木棍旁
-  | "judge" // 两人各自判断谁多
-  | "plant" // 多的一方 (turn) 把插钉插到地盘
-  | "tie" // 一样多，都不插，再来一次
-  | "final_judge" // 插钉用完，两人判断谁的地盘大
-  | "finished";
+  | "seat" // 左右一步入座（点自己头像即刻开玩）
+  | "play" // 3D 自由真实对局（自主商量先后、掷数、从旁盘取钉摆木棍、插孔、收回旁盘）
+  | "finished"; // 一方插钉用完（或老师结束），比一比谁占的地盘大
 
 export type LessonStage =
-  | "lobby" // 等待上课
-  | "demo" // 集体 3D 演示
-  | "game1" // 第一局：好朋友，骰子 1–6
-  | "lottery" // 大屏抽签
-  | "game2" // 第二局：随机对手，转盘 1–7
-  | "review" // 交流评价
+  | "lobby"
+  | "demo" // 环节1：集体 3D 师生同台真示范
+  | "game1" // 环节2：第一局（好朋友，3D数字骰子 1–6）
+  | "lottery" // 环节3：3D 抽签换对手
+  | "game2" // 环节4：第二局（随机新对手，3D数字转盘 1–7）
+  | "review" // 环节5：交流评价（多底板真实孔位墙 + 3D全过程格子回放 + 数线）
   | "ended";
-
-export type GameNo = 1 | 2;
 
 export interface Kid {
   id: string;
   name: string;
-  /** emoji 头像 */
   animal: string;
   animalName: string;
-  /** 头像底色 */
   color: string;
   present: boolean;
 }
@@ -51,79 +43,102 @@ export interface GameConfig {
   gameNo: GameNo;
   roller: RollerKind;
   maxRoll: number;
+  /** 每方总插钉数与地盘总孔数（默认 20 = 2排×10列；也可切换 10 = 1排×10列） */
   pegsPerSide: number;
 }
 
+/** 插钉所在的真实物理区域与精确格子编号 */
+export type PegZone =
+  | { zone: "dish" }
+  | { zone: "stick"; index: number } // 0..6（左端红旗起点算起第 index 槽；传入 -1 表示自动吸附空槽/末槽）
+  | { zone: "hole"; index: number }; // 0..pegsPerSide-1（row = Math.floor(i/10), col = i%10；传入 -1 表示自动找空孔）
+
+/** 格子级原子操作事件（用于 100% 还原与 3D 动画回放） */
+export type GridEvent =
+  | {
+      seq: number;
+      at: number;
+      kind: "roll";
+      value: number;
+      bySide: SideIndex | null;
+    }
+  | {
+      seq: number;
+      at: number;
+      kind: "move";
+      side: SideIndex;
+      from: { zone: "dish" } | { zone: "stick"; index: number } | { zone: "hole"; index: number };
+      to: { zone: "dish" } | { zone: "stick"; index: number } | { zone: "hole"; index: number };
+    }
+  | {
+      seq: number;
+      at: number;
+      kind: "swap_colors";
+    };
+
+/** 自动从格子事件流提取的“回合书签”，用于回放器快速跳轮与课堂观察 */
+export interface RoundBookmark {
+  roundNo: number;
+  /** 在 timeline 中的起始事件下标（含） */
+  startStep: number;
+  /** 在 timeline 中的结束事件下标（不含，即回放到此步恰好完成本轮） */
+  endStep: number;
+  /** 本轮内出现过的骰子/转盘数字（按时间顺序） */
+  rolls: number[];
+  /** 本轮分界木棍上双方各自摆出的最大颗数 [左方, 右方] */
+  peakStick: [number, number];
+  /** 本轮双方地盘净增插钉数 [左方, 右方] */
+  plantedDelta: [number, number];
+  /** 本轮新插进的地盘孔位列表 [左方孔位[], 右方孔位[]] */
+  plantedHoles: [number[], number[]];
+  /** 结果：0=左方插钉，1=右方插钉，"tie"=平局全收回，"mixed"=其他 */
+  outcome: SideIndex | "tie" | "mixed";
+  /** 是否跳过木棍直接从木盘看数字插进地盘（教材P79高阶表现） */
+  directCompare: boolean;
+  /** 观察备注（如 "平局收回重掷" / "直接看数比大小" / "按数取物偏差"） */
+  tag: string | null;
+}
+
 export interface SideStats {
+  /** 按数取物吻合轮数 */
   takeCorrect: number;
+  /** 按数取物偏差轮数 */
   takeWrong: number;
+  /** 比较并按规则插/收正确轮数 */
   judgeCorrect: number;
+  /** 比较或插/收规则偏差轮数 */
   judgeWrong: number;
-  finalCorrect: number;
-  finalWrong: number;
+  /** 不经木棍直接看数字比大小轮数 */
+  directCompareCount: number;
+  /** 求助次数 */
   helpCount: number;
 }
 
 export interface SideState {
   kidId: string | null;
-  /** 第二局：抽签分配的孩子是否已到位点了自己头像 */
-  confirmed: boolean;
-  role: Role | null;
-  color: PegColor | null;
-  /** 已插到地盘上的插钉 */
-  planted: number;
-  /** 本回合放在木棍旁的插钉 */
-  taken: number;
-  /** 本回合掷出的数 */
-  roll: number | null;
-  takeConfirmed: boolean;
-  takeWrongThisRound: number;
-  judgement: Judgement | null;
+  /** 入座是否已确认 */
+  seated: boolean;
+  role: Role;
+  color: PegColor;
+  /** 侧边木盘里剩余的插钉颗数 */
+  dishCount: number;
+  /** 中间分界木棍旁 7 个比对凹槽（true = 有插钉） */
+  stickSlots: boolean[];
+  /** 自己地盘的孔位矩阵（长度 = config.pegsPerSide，如 20 个孔：0..9 第1排，10..19 第2排） */
+  holes: boolean[];
   needsHelp: boolean;
   stats: SideStats;
 }
 
-export interface RoundRecord {
-  roundNo: number;
-  rolls: [number, number];
-  taken: [number, number];
-  winner: SideIndex | "tie";
-  judgeAttempts: number;
-  at: number;
-}
-
-export type FeedbackKind =
-  | "rolled"
-  | "take_ok"
-  | "take_wrong"
-  | "judge_wrong"
-  | "judge_right"
-  | "judge_reveal"
-  | "tie"
-  | "planted_all"
-  | "final_right"
-  | "final_wrong"
-  | "final_reveal";
-
-export interface Feedback {
-  id: number;
-  kind: FeedbackKind;
-  /** 和这条反馈相关的座位（例如取错数量的那一方）；双方相关时为 null */
-  side: SideIndex | null;
-  /** 判断题里答错的座位 */
-  wrongSides?: SideIndex[];
-  at: number;
-}
-
-export type AlertKind = "take_wrong" | "judge_wrong" | "final_wrong" | "help" | "idle";
+export type AlertKind = "take_mismatch" | "rule_slip" | "direct_compare" | "help" | "idle";
 
 export interface MatchAlert {
   id: number;
   kind: AlertKind;
   side: SideIndex | null;
   kidId: string | null;
+  detail?: string;
   at: number;
-  /** 老师端是否已看过 */
   seen: boolean;
 }
 
@@ -131,24 +146,26 @@ export interface MatchState {
   matchId: string;
   tablet: number;
   config: GameConfig;
+  /** sides[0] = 左席（默认红钉·派派），sides[1] = 右席（默认黄钉·麦麦） */
   sides: [SideState, SideState];
   phase: MatchPhase;
-  /** 本回合谁先掷 */
-  first: SideIndex | null;
-  /** 当前轮到谁（roll / take / plant 阶段有效） */
-  turn: SideIndex | null;
-  roundNo: number;
-  judgeAttempts: number;
-  /** 显示"一一对应"连线提示（答错后出现） */
-  showMatchLines: boolean;
-  /** 两次都没判断对，直接揭晓答案 */
-  revealAnswer: boolean;
-  feedback: Feedback | null;
-  history: RoundRecord[];
+  /** 共用骰子/转盘当前显示的数字（1..maxRoll） */
+  rollerValue: number | null;
+  /** 每次掷骰/转转盘递增，前端据此触发 3D 翻滚/旋转动画 */
+  rollSeq: number;
+  /** 最近一次掷出的历史数字（最多保留最近2次方便桌角小字提示，绝不锁死操作） */
+  recentRolls: number[];
+  /** 学生主动点亮的“一一对应对齐光束”开关 */
+  showGuideBeams: boolean;
+  /** 完整格子级操作时间轴（回放器唯一真实数据源） */
+  timeline: GridEvent[];
+  /** 自动汇总的回合书签 */
+  rounds: RoundBookmark[];
   winner: SideIndex | "tie" | null;
-  endedBy: "pegs" | "teacher" | null;
-  /** 第二局由抽签预先分配孩子 */
+  endedBy: "pegs" | "kid" | "teacher" | null;
+  /** 第二局是否由抽签预分配座位 */
   preassigned: boolean;
+  /** 老师是否标记收藏到交流评价环节 */
   pinned: boolean;
   alerts: MatchAlert[];
   idleAlerted: boolean;
@@ -159,29 +176,35 @@ export interface MatchState {
   seq: number;
 }
 
+/** 回放器在任意 step 计算出的 3D 棋盘快照 */
+export interface ReplayBoardSnapshot {
+  step: number;
+  totalSteps: number;
+  colors: [PegColor, PegColor];
+  dishCount: [number, number];
+  stickSlots: [boolean[], boolean[]];
+  holes: [boolean[], boolean[]];
+  plantedCount: [number, number];
+  stickCount: [number, number];
+  rollerValue: number | null;
+  lastEvent: GridEvent | null;
+}
+
 export type KidAction =
   | { type: "pick_kid"; side: SideIndex; kidId: string }
   | { type: "unpick_kid"; side: SideIndex }
-  | { type: "pick_role"; side: SideIndex; role: Role }
-  | { type: "pick_color"; side: SideIndex; color: PegColor }
-  | { type: "pick_first"; side: SideIndex }
-  | { type: "roll"; side: SideIndex }
-  | { type: "take_add"; side: SideIndex }
-  | { type: "take_remove"; side: SideIndex }
-  | { type: "take_confirm"; side: SideIndex }
-  | { type: "judge"; side: SideIndex; judgement: Judgement }
-  | { type: "plant"; side: SideIndex }
-  | { type: "next_round"; side: SideIndex }
-  | { type: "final_judge"; side: SideIndex; judgement: Judgement }
+  | { type: "swap_colors" }
+  | { type: "roll"; bySide?: SideIndex | null; forcedValue?: number }
+  | { type: "move_peg"; side: SideIndex; from: PegZone; to: PegZone }
+  | { type: "toggle_beams"; on?: boolean }
+  | { type: "finish_game" }
   | { type: "help"; side: SideIndex; on: boolean };
 
 export type TeacherMatchAction =
-  /** 老师帮一把：自动修正取钉数 / 揭晓判断 / 跳过选角色等 */
-  | { type: "t_skip" }
-  /** 本局结束，进入比地盘 */
-  | { type: "t_end" }
-  /** 本局重新开始（保留孩子） */
-  | { type: "t_restart" }
+  | { type: "t_seat_skip" } // 跳过入座，直接进入 3D 桌面开玩
+  | { type: "t_clear_stick" } // 帮把木棍上的插钉全部收回各自木盘
+  | { type: "t_end" } // 结束本局，进入比地盘
+  | { type: "t_restart" } // 重开本局（保留已入座小朋友）
   | { type: "t_pin"; pinned: boolean }
   | { type: "t_seen_alerts" }
   | { type: "t_clear_help"; side: SideIndex };
@@ -196,9 +219,25 @@ export interface LotteryPair {
 export interface LotteryState {
   pairs: LotteryPair[];
   drawnAt: number;
-  /** 每次重新抽签 +1，大屏据此重播动画 */
   drawNo: number;
   confirmed: boolean;
+}
+
+/** 平板物理设备占用锁信息（防止两台平板都选1号平板互撞） */
+export interface TabletLockInfo {
+  tablet: number;
+  online: boolean;
+  /** 当前持有该平板号的设备 ID（无在线设备时为 null） */
+  holderDeviceId: string | null;
+  /** 该平板当前入座的两位小朋友姓名预览 */
+  kidNames: [string | null, string | null];
+}
+
+/** 已被选走的小朋友所在位置（防止不同平板或左右席撞选同一个孩子） */
+export interface KidSeatBinding {
+  kidId: string;
+  tablet: number;
+  side: SideIndex;
 }
 
 export interface LessonState {
@@ -207,30 +246,24 @@ export interface LessonState {
   tabletCount: number;
   pegsPerSide: number;
   kids: Kid[];
-  /** 当前正在进行 / 最近一局的平板对局，key = 平板号 */
   matches: Record<number, MatchState>;
-  /** 已经结束的局归档 */
   archive: { game1: MatchState[]; game2: MatchState[] };
   lottery: LotteryState | null;
-  /** 当前（或最近）是第几局 */
   currentGame: GameNo | null;
-  /** 交流环节大屏展示的局：{ gameNo, tablet } */
   reviewFocus: { gameNo: GameNo; tablet: number } | null;
   createdAt: number;
   updatedAt: number;
   version: number;
 }
 
-/** 平板拿到的视图（不含其他平板细节） */
 export interface TabletView {
   lessonId: string;
   stage: LessonStage;
   tablet: number;
   kids: Kid[];
-  /** 其他平板上已经被选走的孩子 ID（第一局选人时置灰） */
-  takenKidIds: string[];
+  /** 全局所有平板已入座的孩子绑定表（用于精准显示“已在3号平板”并锁死防撞） */
+  seatBindings: Record<string, KidSeatBinding>;
   match: MatchState | null;
-  /** 抽签结果中分到本平板的两个孩子 */
   lotteryPair: LotteryPair | null;
   lotteryConfirmed: boolean;
   currentGame: GameNo | null;
@@ -254,7 +287,6 @@ export interface KidReportRow {
   takeWrong: number;
   judgeCorrect: number;
   judgeWrong: number;
-  finalCorrect: number;
-  finalWrong: number;
+  directCompareCount: number;
   helpCount: number;
 }

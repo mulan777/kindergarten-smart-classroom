@@ -1,26 +1,36 @@
-import { useEffect, useRef, useState } from "react";
-import { numberVoiceKey, type PegColor, type RollerKind } from "@smart-classroom/territory-core";
-import { Scene3DCanvas, type CameraPreset } from "./Scene3DCanvas";
+import { useEffect, useState } from "react";
+import {
+  createMatch,
+  gameConfigFor,
+  numberVoiceKey,
+  plantedOf,
+  reduceMatch,
+  stickOf,
+  type MatchState,
+  type PegColor,
+  type PegZone,
+  type RollerKind,
+  type SideIndex,
+  type VoiceKey
+} from "@smart-classroom/territory-core";
+import { TactileBoard3D } from "./TactileBoard3D";
 import { teacherSound } from "./sound";
 
 export interface DemoSyncPayload {
   roller: RollerKind;
-  planted: [number, number];
-  taken: [number, number];
+  pegsPerSide: number;
   colors: [PegColor, PegColor];
-  showCompareLines: boolean;
+  dishCount: [number, number];
+  stickSlots: [boolean[], boolean[]];
+  holes: [boolean[], boolean[]];
   rollerValue: number | null;
-  rollTrigger: number;
-  cheerSide: 0 | 1 | null;
-  cameraPreset: CameraPreset;
-  banner: string;
+  rollSeq: number;
+  showStickBeams: boolean;
+  alignTerritoryCompare: boolean;
 }
-
-type DemoStep = "idle" | "p0_rolled" | "p0_taken" | "p1_rolled" | "p1_taken" | "revealed";
 
 interface DemoStageProps {
   pegsPerSide: number;
-  initialRoller?: RollerKind;
   onSync?: (payload: DemoSyncPayload) => void;
   onStartGame1?: () => void;
   onStartGame2?: () => void;
@@ -28,302 +38,205 @@ interface DemoStageProps {
   externalState?: DemoSyncPayload | null;
 }
 
+function makeFreshDemoMatch(roller: RollerKind, pegsPerSide: number): MatchState {
+  const cfg = gameConfigFor(roller === "spinner" ? 2 : 1, pegsPerSide);
+  const m = createMatch({ tablet: 0, config: cfg, now: Date.now() });
+  m.sides[0].kidId = "paipai_demo";
+  m.sides[1].kidId = "maimai_demo";
+  m.sides[0].seated = true;
+  m.sides[1].seated = true;
+  m.phase = "play";
+  return m;
+}
+
+/**
+ * 环节1：集体 3D 师生同台真示范（完全按照教材 P78 教学过程设计！）
+ * - 请 1 名幼儿走上触屏一体机前，与老师一左一右同台对玩：
+ *   左边红钉盘（派派） vs 右边黄钉盘（麦麦），顶部共用小碟掷 3D 数字骰子 (1–6) 或转盘 (1–7)。
+ * - 无死板动画锁：直接用手点小碟掷数、从左右两侧木盘把插钉真实拖到中间木棍旁对齐、
+ *   多的一方拖进自己地盘任意空孔、少的一方（或平局双方）亲手拖回侧边木盘！
+ */
 export function DemoStage({
   pegsPerSide,
-  initialRoller = "dice",
   onSync,
   onStartGame1,
   onStartGame2,
   readOnly = false,
   externalState = null
 }: DemoStageProps) {
-  const [roller, setRoller] = useState<RollerKind>(initialRoller);
-  const [step, setStep] = useState<DemoStep>("idle");
-  const [planted, setPlanted] = useState<[number, number]>([0, 0]);
-  const [taken, setTaken] = useState<[number, number]>([0, 0]);
-  const [rolls, setRolls] = useState<[number | null, number | null]>([null, null]);
-  const [rollerValue, setRollerValue] = useState<number | null>(null);
-  const [rollTrigger, setRollTrigger] = useState(0);
-  const [showCompareLines, setShowCompareLines] = useState(false);
-  const [cheerSide, setCheerSide] = useState<0 | 1 | null>(null);
-  const [cameraPreset, setCameraPreset] = useState<CameraPreset>("overview");
-  const [banner, setBanner] = useState("派派（红钉）和麦麦（黄钉）准备好了！请点「派派掷骰子」开始演示");
+  const [roller, setRoller] = useState<RollerKind>("dice");
+  const [demoMatch, setDemoMatch] = useState<MatchState>(() => makeFreshDemoMatch("dice", pegsPerSide));
+  const [nextForcedRoll, setNextForcedRoll] = useState<number | null>(null);
+  const [alignCompare, setAlignCompare] = useState(false);
   const [showRecap, setShowRecap] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const timersRef = useRef<number[]>([]);
 
-  const maxRoll = roller === "spinner" ? 7 : 6;
-  const colors: [PegColor, PegColor] = ["red", "yellow"];
+  // 当老师在设置里切换 10/20 颗时自动同步新棋盘
+  useEffect(() => {
+    if (demoMatch.config.pegsPerSide !== pegsPerSide) {
+      setDemoMatch(makeFreshDemoMatch(roller, pegsPerSide));
+      setAlignCompare(false);
+    }
+  }, [pegsPerSide, roller, demoMatch.config.pegsPerSide]);
 
-  function clearTimers() {
-    timersRef.current.forEach((t) => window.clearTimeout(t));
-    timersRef.current = [];
-  }
-
-  useEffect(() => () => clearTimers(), []);
-
-  // Broadcast to optional /screen display
+  // 同步给可选副屏 (?screen=1)
   useEffect(() => {
     if (readOnly || !onSync) return;
     onSync({
       roller,
-      planted,
-      taken,
-      colors,
-      showCompareLines,
-      rollerValue,
-      rollTrigger,
-      cheerSide,
-      cameraPreset,
-      banner
+      pegsPerSide: demoMatch.config.pegsPerSide,
+      colors: [demoMatch.sides[0].color, demoMatch.sides[1].color],
+      dishCount: [demoMatch.sides[0].dishCount, demoMatch.sides[1].dishCount],
+      stickSlots: [demoMatch.sides[0].stickSlots, demoMatch.sides[1].stickSlots],
+      holes: [demoMatch.sides[0].holes, demoMatch.sides[1].holes],
+      rollerValue: demoMatch.rollerValue,
+      rollSeq: demoMatch.rollSeq,
+      showStickBeams: demoMatch.showGuideBeams,
+      alignTerritoryCompare: alignCompare
     });
-  }, [roller, planted, taken, showCompareLines, rollerValue, rollTrigger, cheerSide, cameraPreset, banner, readOnly, onSync]);
+  }, [demoMatch, roller, alignCompare, readOnly, onSync]);
 
   function switchRoller(next: RollerKind) {
-    clearTimers();
-    setBusy(false);
-    setRoller(next);
-    setStep("idle");
-    setTaken([0, 0]);
-    setRolls([null, null]);
-    setRollerValue(null);
-    setShowCompareLines(false);
-    setCheerSide(null);
-    setCameraPreset("overview");
-    setBanner(
-      next === "spinner"
-        ? "第二局预告：骰子变成 1–7 数字转盘！玩法一模一样，试试转一转吧"
-        : "派派（红钉）和麦麦（黄钉）准备好了！请点「派派掷骰子」开始演示"
-    );
-    if (next === "spinner") teacherSound.speakKeys(["game2_intro"]);
-  }
-
-  function resetDemo() {
-    clearTimers();
-    setBusy(false);
-    setPlanted([0, 0]);
-    setTaken([0, 0]);
-    setRolls([null, null]);
-    setRollerValue(null);
-    setShowCompareLines(false);
-    setCheerSide(null);
-    setStep("idle");
-    setCameraPreset("overview");
-    setBanner("已重置演示棋盘！可以重新开始");
-  }
-
-  function doRoll(side: 0 | 1, fixedNum?: number) {
-    if (busy) return;
     teacherSound.unlock();
-    const num = fixedNum ?? 1 + Math.floor(Math.random() * maxRoll);
-    setBusy(true);
-    setCheerSide(null);
-    setCameraPreset("overview");
-    setRollerValue(num);
-    setRollTrigger((v) => v + 1);
-    setRolls((prev) => (side === 0 ? [num, prev[1]] : [prev[0], num]));
-
-    const who = side === 0 ? "派派" : "麦麦";
-    const act = roller === "spinner" ? "转到了" : "掷出了";
-    setBanner(`${who}正在${roller === "spinner" ? "转转盘" : "掷骰子"}…`);
-
-    for (let i = 0; i < 6; i += 1) {
-      timersRef.current.push(window.setTimeout(() => teacherSound.sfxTick(i), i * 110));
+    setRoller(next);
+    setNextForcedRoll(null);
+    setAlignCompare(false);
+    setDemoMatch(makeFreshDemoMatch(next, pegsPerSide));
+    if (next === "spinner") {
+      teacherSound.speakKeys(["game2_intro"]);
     }
-
-    const waitMs = roller === "spinner" ? 1200 : 860;
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setBusy(false);
-        setStep(side === 0 ? "p0_rolled" : "p1_rolled");
-        setBanner(`${who}${act}数字 ${num}！接下来请${who}拿出 ${num} 颗插钉`);
-        const nk = numberVoiceKey(num);
-        teacherSound.speakKeys([
-          side === 0 ? "role_paipai" : "role_maimai",
-          roller === "spinner" ? "spun_prefix" : "rolled_prefix",
-          ...(nk ? [nk] : [])
-        ]);
-      }, waitMs)
-    );
   }
 
-  function doTake(side: 0 | 1) {
-    if (busy) return;
-    const raw = rolls[side];
-    if (raw == null) return;
-    const need = Math.min(raw, pegsPerSide - planted[side]);
-    setBusy(true);
-    const who = side === 0 ? "派派" : "麦麦";
-    setBanner(`大家一起帮${who}数一数：`);
-    for (let i = 1; i <= need; i += 1) {
-      timersRef.current.push(
-        window.setTimeout(() => {
-          setTaken((prev) => (side === 0 ? [i, prev[1]] : [prev[0], i]));
-          teacherSound.sfxPop(i);
-          const nk = numberVoiceKey(i);
-          if (nk) teacherSound.speakKeys([nk], true);
-          setBanner(`${who}拿插钉：${i} 颗…`);
-        }, i * 440)
-      );
-    }
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setBusy(false);
-        if (side === 0) {
-          setStep("p0_taken");
-          setBanner(`派派拿好了 ${need} 颗红钉！现在轮到麦麦啦`);
-        } else {
-          setStep("p1_taken");
-          setCameraPreset("compare");
-          setBanner(`派派 ${taken[0]} 颗 vs 麦麦 ${need} 颗！请全班猜一猜：谁多？多几颗？`);
-          teacherSound.speakKeys(["judge_start"]);
-        }
-      }, need * 440 + 360)
-    );
+  function resetBoard() {
+    teacherSound.unlock();
+    setNextForcedRoll(null);
+    setAlignCompare(false);
+    setDemoMatch(makeFreshDemoMatch(roller, pegsPerSide));
   }
 
-  function doReveal() {
-    if (busy) return;
-    setShowCompareLines(true);
-    setCameraPreset("compare");
-    setStep("revealed");
-    teacherSound.sfxReveal();
-    const [a, b] = taken;
-    if (a === b) {
-      setBanner(`一样多（都是 ${a} 颗）！规则说：一样多都不插，重来一次！`);
-      teacherSound.speakKeys(["tie"]);
-    } else if (a > b) {
-      setCheerSide(0);
-      setBanner(`看发光的地方！派派（红）多出 ${a - b} 颗 → 派派把 ${a} 颗全插进地盘，麦麦拿回盘子！`);
-      teacherSound.speakKeys(["judge_reveal"]);
+  function handleRoll(bySide: SideIndex | null, explicitForced?: number) {
+    teacherSound.unlock();
+    const forced = explicitForced ?? nextForcedRoll ?? undefined;
+    if (nextForcedRoll != null) setNextForcedRoll(null);
+
+    const res = reduceMatch(
+      demoMatch,
+      { type: "roll", bySide, forcedValue: forced },
+      { now: Date.now(), rng: Math.random, kids: [] }
+    );
+    setDemoMatch(res.state);
+
+    if (roller === "dice") {
+      teacherSound.sfxDiceClatter();
     } else {
-      setCheerSide(1);
-      setBanner(`看发光的地方！麦麦（黄）多出 ${b - a} 颗 → 麦麦把 ${b} 颗全插进地盘，派派拿回盘子！`);
-      teacherSound.speakKeys(["judge_reveal"]);
+      for (let i = 0; i < 6; i += 1) {
+        window.setTimeout(() => teacherSound.sfxTick(i), i * 115);
+      }
     }
-  }
-
-  function doSettle() {
-    if (busy) return;
-    const [a, b] = taken;
-    setShowCompareLines(false);
-    if (a === b) {
-      setTaken([0, 0]);
-      setRolls([null, null]);
-      setStep("idle");
-      setCameraPreset("overview");
-      setBanner("一样多都不插！开始下一回合，请派派再试一次");
-      return;
-    }
-    const winSide: 0 | 1 = a > b ? 0 : 1;
-    const addCount = winSide === 0 ? a : b;
-    setBusy(true);
-    setCameraPreset("territory");
-    setBanner(`${winSide === 0 ? "派派" : "麦麦"}把插钉插进地盘，另一方的插钉飞回盘子！`);
-    // Clear loser immediately
-    setTaken((prev) => (winSide === 0 ? [prev[0], 0] : [0, prev[1]]));
-
-    const startPlanted = planted[winSide];
-    for (let i = 1; i <= addCount; i += 1) {
-      timersRef.current.push(
-        window.setTimeout(() => {
-          setTaken((prev) => (winSide === 0 ? [addCount - i, 0] : [0, addCount - i]));
-          setPlanted((prev) =>
-            winSide === 0
-              ? [Math.min(pegsPerSide, startPlanted + i), prev[1]]
-              : [prev[0], Math.min(pegsPerSide, startPlanted + i)]
-          );
-          teacherSound.sfxPop(i + 2);
-        }, i * 240)
-      );
-    }
-
-    timersRef.current.push(
+    const val = res.state.rollerValue;
+    if (val != null) {
+      const delay = roller === "spinner" ? 950 : 620;
       window.setTimeout(() => {
-        setBusy(false);
-        setRolls([null, null]);
-        setStep("idle");
-        setCameraPreset("overview");
-        const finalWin = Math.min(pegsPerSide, startPlanted + addCount);
-        if (finalWin >= pegsPerSide) {
-          teacherSound.sfxFanfare();
-          setCameraPreset("territory");
-          setBanner(`插钉用完啦！最后比一比，谁占的地盘大？`);
-          teacherSound.speakKeys(["final_start"]);
-        } else {
-          setBanner("插好啦！可以继续演示下一回合，或者让小朋友们开始玩！");
-        }
-      }, addCount * 240 + 360)
+        const prefix: VoiceKey = roller === "spinner" ? "spun_prefix" : "rolled_prefix";
+        const nk = numberVoiceKey(val);
+        teacherSound.speakKeys(nk ? [prefix, nk] : [prefix]);
+      }, delay);
+    }
+  }
+
+  function handleMovePeg(side: SideIndex, from: PegZone, to: PegZone) {
+    teacherSound.unlock();
+    const res = reduceMatch(
+      demoMatch,
+      { type: "move_peg", side, from, to },
+      { now: Date.now(), rng: Math.random, kids: [] }
     );
+    if (res.error) return;
+    setDemoMatch(res.state);
+    if (to.zone === "stick") {
+      teacherSound.sfxStickSnap(stickOf(res.state.sides[side]));
+    } else if (to.zone === "hole") {
+      teacherSound.sfxHolePlug(plantedOf(res.state.sides[side]));
+    } else if (to.zone === "dish") {
+      teacherSound.sfxReturnDish();
+    }
+    if (res.state.phase === "finished" && demoMatch.phase !== "finished") {
+      teacherSound.sfxFanfare();
+      teacherSound.speakKeys(["final_start"]);
+    }
   }
 
-  // Primary guided "下一步" CTA
-  function primaryAction() {
-    if (step === "idle") doRoll(0);
-    else if (step === "p0_rolled") doTake(0);
-    else if (step === "p0_taken") doRoll(1);
-    else if (step === "p1_rolled") doTake(1);
-    else if (step === "p1_taken") doReveal();
-    else if (step === "revealed") doSettle();
+  const active: DemoSyncPayload =
+    readOnly && externalState
+      ? externalState
+      : {
+          roller,
+          pegsPerSide: demoMatch.config.pegsPerSide,
+          colors: [demoMatch.sides[0].color, demoMatch.sides[1].color],
+          dishCount: [demoMatch.sides[0].dishCount, demoMatch.sides[1].dishCount],
+          stickSlots: [demoMatch.sides[0].stickSlots, demoMatch.sides[1].stickSlots],
+          holes: [demoMatch.sides[0].holes, demoMatch.sides[1].holes],
+          rollerValue: demoMatch.rollerValue,
+          rollSeq: demoMatch.rollSeq,
+          showStickBeams: demoMatch.showGuideBeams,
+          alignTerritoryCompare: alignCompare
+        };
+
+  const p0 = active.holes[0].filter(Boolean).length;
+  const p1 = active.holes[1].filter(Boolean).length;
+  const s0 = active.stickSlots[0].filter(Boolean).length;
+  const s1 = active.stickSlots[1].filter(Boolean).length;
+  const maxRoll = active.roller === "spinner" ? 7 : 6;
+
+  // 根据当前真实棋盘状态生成不挡画面的课堂引导语
+  let guideText = "请一位小朋友上台，和老师一左一右商量谁先掷，直接点顶部小碟掷骰子、从两侧木盘拖插钉！";
+  if (p0 >= active.pegsPerSide || p1 >= active.pegsPerSide) {
+    guideText = `🎉 插钉用完啦！左方派派 ${p0} 格 vs 右方麦麦 ${p1} 格，点下方「✨排队比地盘」一起看看谁大！`;
+  } else if (s0 > 0 && s1 > 0) {
+    guideText =
+      s0 === s1
+        ? `木棍两边都是 ${s0} 颗（一样多）！问问全班怎么办？→ 都不插，各自把插钉拖回旁边自己的盘子里！`
+        : `左红 ${s0} 颗 vs 右黄 ${s1} 颗！请全班看谁多？→ 多的一方拖进自己地盘孔里，少的一方拖回旁边盘子！`;
+  } else if (active.rollerValue != null) {
+    guideText = `刚${active.roller === "spinner" ? "转到了" : "掷出了"}数字 ${active.rollerValue}！请从旁边的木盘里拖出 ${active.rollerValue} 颗插钉摆到中间木棍旁！`;
   }
-
-  const primaryLabel =
-    step === "idle"
-      ? `① 派派${roller === "spinner" ? "转转盘" : "掷骰子"}`
-      : step === "p0_rolled"
-        ? `② 派派按数取钉 (${rolls[0]})`
-        : step === "p0_taken"
-          ? `③ 麦麦${roller === "spinner" ? "转转盘" : "掷骰子"}`
-          : step === "p1_rolled"
-            ? `④ 麦麦按数取钉 (${rolls[1]})`
-            : step === "p1_taken"
-              ? "⑤ 一一对应 · 连线揭晓 ✨"
-              : taken[0] === taken[1]
-                ? "⑥ 一样多，重来一次"
-                : "⑥ 多的插地盘 · 少的拿回";
-
-  const activeProps: DemoSyncPayload = readOnly && externalState
-    ? externalState
-    : {
-        roller,
-        planted,
-        taken,
-        colors,
-        showCompareLines,
-        rollerValue,
-        rollTrigger,
-        cheerSide,
-        cameraPreset,
-        banner
-      };
 
   return (
     <div className="th-stage-full">
-      <Scene3DCanvas
-        mode="demo"
-        roller={activeProps.roller}
-        pegsPerSide={pegsPerSide}
-        planted={activeProps.planted}
-        taken={activeProps.taken}
-        colors={activeProps.colors}
-        showCompareLines={activeProps.showCompareLines}
-        showTerritoryCompare={false}
-        rollerValue={activeProps.rollerValue}
-        rollTrigger={activeProps.rollTrigger}
-        cheerSide={activeProps.cheerSide}
-        cameraPreset={activeProps.cameraPreset}
+      <TactileBoard3D
+        roller={active.roller}
+        pegsPerSide={active.pegsPerSide}
+        colors={active.colors}
+        dishCount={active.dishCount}
+        stickSlots={active.stickSlots}
+        holes={active.holes}
+        rollerValue={active.rollerValue}
+        rollSeq={active.rollSeq}
+        showStickBeams={active.showStickBeams}
+        alignTerritoryCompare={active.alignTerritoryCompare}
+        interactive={!readOnly}
+        onPickupSfx={() => teacherSound.sfxPickup()}
+        onRoll={(bySide) => handleRoll(bySide)}
+        onMovePeg={handleMovePeg}
       />
 
-      {/* Top floating scoreboard + banner */}
+      {/* 顶部清爽状态条 */}
       <div className="th-3d-hud-top">
         <div className="th-demo-score">
-          <span className="pill red">🦔 派派地盘：{activeProps.planted[0]}/{pegsPerSide}</span>
-          <span className="pill yellow">🦔 麦麦地盘：{activeProps.planted[1]}/{pegsPerSide}</span>
+          <span className="pill red">
+            👈 左席·派派(红)：盘剩 {active.dishCount[0]} · 地盘 <b>{p0}</b>/{active.pegsPerSide}
+          </span>
+          <span className="pill center-roll" onClick={() => !readOnly && handleRoll(null)}>
+            {active.roller === "spinner" ? "🎡 共用转盘" : "🎲 共用骰子"}
+            {active.rollerValue != null ? `：${active.rollerValue}` : "（点小碟掷）"}
+          </span>
+          <span className="pill yellow">
+            右席·麦麦(黄)：盘剩 {active.dishCount[1]} · 地盘 <b>{p1}</b>/{active.pegsPerSide} 👉
+          </span>
         </div>
-        <div className="th-demo-banner">{activeProps.banner}</div>
+        <div className="th-demo-banner">{guideText}</div>
       </div>
 
-      {/* Bottom teacher touch bar */}
+      {/* 底部教师迷你助教工具栏（零阻塞、无毛玻璃开销） */}
       {!readOnly && (
         <div className="th-3d-hud-bottom">
           <div className="th-hud-group">
@@ -332,53 +245,72 @@ export function DemoStage({
               className={`th-chip ${roller === "dice" ? "active" : ""}`}
               onClick={() => switchRoller("dice")}
             >
-              🎲 第一局骰子 (1–6)
+              🎲 第一局骰子(1-6)
             </button>
             <button
               type="button"
               className={`th-chip ${roller === "spinner" ? "active" : ""}`}
               onClick={() => switchRoller("spinner")}
             >
-              🎡 第二局转盘 (1–7)
+              🎡 第二局转盘(1-7)
             </button>
             <button
               type="button"
-              className={`th-chip ${cameraPreset === "compare" ? "active" : ""}`}
-              onClick={() => setCameraPreset((c) => (c === "compare" ? "overview" : "compare"))}
+              className="th-chip"
+              onClick={() => {
+                const res = reduceMatch(demoMatch, { type: "swap_colors" }, { now: Date.now(), rng: Math.random, kids: [] });
+                setDemoMatch(res.state);
+              }}
             >
-              📷 {cameraPreset === "compare" ? "恢复全景" : "拉近比对区"}
+              🔄 互换红黄
             </button>
           </div>
 
           <div className="th-hud-group">
-            {/* Optional quick number picker when waiting to roll so teacher can force a tie or specific example */}
-            {(step === "idle" || step === "p0_taken") && !busy && (
-              <div className="th-pick-num" title="也可直接点指定数字演示（例如故意演示一样多）">
-                <span>指定点数：</span>
-                {Array.from({ length: maxRoll }, (_, i) => i + 1).map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className="th-num-dot"
-                    onClick={() => doRoll(step === "idle" ? 0 : 1, n)}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="th-pick-num" title="预设下一次点小碟出现的数字（方便故意演示平局！）">
+              <span>预设下次点数：</span>
+              {Array.from({ length: maxRoll }, (_, i) => i + 1).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`th-num-dot ${nextForcedRoll === n ? "armed" : ""}`}
+                  onClick={() => setNextForcedRoll((prev) => (prev === n ? null : n))}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
 
-            <button type="button" className="th-btn-hero" disabled={busy} onClick={primaryAction}>
-              {busy ? "演示中…" : primaryLabel}
+            <button
+              type="button"
+              className={`th-chip ${demoMatch.showGuideBeams ? "active" : ""}`}
+              onClick={() => {
+                const res = reduceMatch(demoMatch, { type: "toggle_beams" }, { now: Date.now(), rng: Math.random, kids: [] });
+                setDemoMatch(res.state);
+                if (res.state.showGuideBeams) teacherSound.sfxReveal();
+              }}
+            >
+              💡 木棍一一对应线
+            </button>
+
+            <button
+              type="button"
+              className={`th-chip ${alignCompare ? "active" : ""}`}
+              onClick={() => {
+                setAlignCompare((v) => !v);
+                teacherSound.sfxReveal();
+              }}
+            >
+              ✨ 排队比地盘
             </button>
           </div>
 
           <div className="th-hud-group">
             <button type="button" className="th-chip" onClick={() => setShowRecap(true)}>
-              📋 规则复述卡
+              📋 四步规则卡
             </button>
-            <button type="button" className="th-chip" onClick={resetDemo}>
-              🔄 重置演示
+            <button type="button" className="th-chip" onClick={resetBoard}>
+              🔄 清空重摆
             </button>
             {roller === "dice" && onStartGame1 && (
               <button type="button" className="th-btn-go" onClick={onStartGame1}>
@@ -394,40 +326,40 @@ export function DemoStage({
         </div>
       )}
 
-      {/* 4-Step Rule Recap Modal (教材P78 复述规则) */}
+      {/* 教材 P78 复述规则四步图卡 */}
       {showRecap && (
         <div className="th-modal-backdrop" onClick={() => setShowRecap(false)}>
           <div className="th-modal-card wide" onClick={(e) => e.stopPropagation()}>
-            <h2>《占地盘》游戏四步口诀</h2>
+            <h2>《占地盘》合作游戏四步口诀</h2>
             <div className="th-recap-grid">
               <div className="th-recap-item">
                 <div className="step">1</div>
                 <div className="icon">🤝</div>
-                <h3>定角色 · 选颜色</h3>
-                <p>商量谁当派派、谁当麦麦，各自选一种颜色的插钉，决定谁先开始。</p>
+                <h3>友好入座 · 商量先后</h3>
+                <p>两人左右坐好（左红派派、右黄麦麦），自己开口商量谁先掷！</p>
               </div>
               <div className="th-recap-item">
                 <div className="step">2</div>
                 <div className="icon">{roller === "spinner" ? "🎡" : "🎲"}</div>
-                <h3>按数取钉 · 比多少</h3>
-                <p>轮流{roller === "spinner" ? "转转盘（1–7）" : "掷骰子（1–6）"}，拿一样多的插钉沿木棍一个对一个排好。</p>
+                <h3>按数取钉 · 木棍对齐</h3>
+                <p>掷到几就从旁边自己的盘子里拖几个插钉，沿木棍红旗起点一个对一个摆好。</p>
               </div>
               <div className="th-recap-item">
                 <div className="step">3</div>
                 <div className="icon">📌</div>
-                <h3>多的插 · 少的拿回</h3>
-                <p>插钉多的一方把插钉插到地盘上，少的拿回盘子；一样多都不插，重来一次。</p>
+                <h3>多的插孔 · 少的收回</h3>
+                <p>多的一方把插钉拖进自己的地盘孔里，少的一方拖回自己旁边的盘子里；一样多都拖回盘子重掷！</p>
               </div>
               <div className="th-recap-item">
                 <div className="step">4</div>
                 <div className="icon">🏆</div>
-                <h3>用完结束 · 比地盘</h3>
-                <p>一方插钉用完，游戏结束，最后比一比谁占的地盘更大！</p>
+                <h3>用完停止 · 比比地盘</h3>
+                <p>等其中一人的插钉全部用完就停止游戏，最后比一比谁占的地盘大！</p>
               </div>
             </div>
             <div className="th-modal-foot">
               <button type="button" className="th-btn-hero" onClick={() => setShowRecap(false)}>
-                小朋友都记住啦！关闭
+                记住啦，开始挑战！
               </button>
             </div>
           </div>

@@ -15,7 +15,7 @@ export function SettingsDrawer({ lesson, onSave, onReset, onClose }: SettingsDra
   const [bulkText, setBulkText] = useState("");
   const [qrUrl, setQrUrl] = useState("");
 
-  const tabletUrl = `${window.location.origin}/kid`;
+  const tabletUrl = `${window.location.origin}/kid/`;
   const screenUrl = `${window.location.origin}/?screen=1`;
 
   useEffect(() => {
@@ -28,9 +28,7 @@ export function SettingsDrawer({ lesson, onSave, onReset, onClose }: SettingsDra
       .map((s) => s.trim())
       .filter(Boolean);
     if (names.length === 0) return;
-    setKids((prev) =>
-      prev.map((k, idx) => (names[idx] ? { ...k, name: names[idx].slice(0, 10) } : k))
-    );
+    setKids((prev) => prev.map((k, idx) => (names[idx] ? { ...k, name: names[idx].slice(0, 10) } : k)));
     setBulkText("");
   }
 
@@ -45,54 +43,53 @@ export function SettingsDrawer({ lesson, onSave, onReset, onClose }: SettingsDra
         </div>
 
         <div className="th-drawer-body">
-          {/* Tablet URL & QR */}
           <section className="th-set-sec">
-            <h3>📱 学生平板连接地址（安卓 App / 浏览器）</h3>
+            <h3>📱 学生平板连接地址（支持设备防撞选号锁）</h3>
             <div className="th-qr-box">
               {qrUrl && <img src={qrUrl} alt="平板扫码" className="th-qr-img" />}
               <div className="th-qr-info">
                 <div className="th-url-code">{tabletUrl}</div>
-                <p>安卓 App WebView 打开上面这个网址，每台平板首次打开选一次「1–8号平板」即可。</p>
+                <p>
+                  每台平板首次打开选择 1–8 号平板（已被其他平板占用的编号会自动上锁防撞）。两名幼儿左右并排坐即可。
+                </p>
                 <div className="th-qr-links">
-                  <a href={`${tabletUrl}?tablet=1`} target="_blank" rel="noreferrer" className="th-chip">
-                    🧪 打开1号平板预览
+                  <a href={tabletUrl} target="_blank" rel="noreferrer" className="th-chip">
+                    🧪 打开学生端预览
                   </a>
                   <a href={screenUrl} target="_blank" rel="noreferrer" className="th-chip">
-                    🖥️ 独立大屏窗口
+                    🖥️ 独立大屏联动窗口
                   </a>
                 </div>
               </div>
             </div>
           </section>
 
-          {/* Pegs per side */}
           <section className="th-set-sec">
-            <h3>📌 每人插钉数量（下一局生效）</h3>
+            <h3>📌 每方插钉与地盘孔数（默认 20 颗原版底卡5）</h3>
             <div className="th-seg-row">
-              <button
-                type="button"
-                className={`th-chip ${pegs === 10 ? "active" : ""}`}
-                onClick={() => setPegs(10)}
-              >
-                10 颗（推荐：两局共约14分钟）
-              </button>
               <button
                 type="button"
                 className={`th-chip ${pegs === 20 ? "active" : ""}`}
                 onClick={() => setPegs(20)}
               >
-                20 颗（教材原版两行）
+                20 颗（默认 · 教材原版 2排×10孔）
+              </button>
+              <button
+                type="button"
+                className={`th-chip ${pegs === 10 ? "active" : ""}`}
+                onClick={() => setPegs(10)}
+              >
+                10 颗（紧凑课时 · 1排×10孔）
               </button>
             </div>
           </section>
 
-          {/* Bulk import */}
           <section className="th-set-sec">
-            <h3>📋 16 位小朋友名单（点击可修改姓名）</h3>
+            <h3>📋 16 位小朋友名单（点击直接改名）</h3>
             <div className="th-bulk-row">
               <input
                 type="text"
-                placeholder="快速粘贴名单（空格/逗号分隔，如：小明 小红 豆豆 ...）"
+                placeholder="快速粘贴全班名单（空格或逗号分隔，如：小雨 乐乐 豆豆 ...）"
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
               />
@@ -129,7 +126,6 @@ export function SettingsDrawer({ lesson, onSave, onReset, onClose }: SettingsDra
             </div>
           </section>
 
-          {/* Danger / classic link */}
           <section className="th-set-sec">
             <h3>🔄 新课堂与切换</h3>
             <div className="th-seg-row">
@@ -137,13 +133,13 @@ export function SettingsDrawer({ lesson, onSave, onReset, onClose }: SettingsDra
                 type="button"
                 className="th-chip danger"
                 onClick={() => {
-                  if (window.confirm("确定清空本节课的两局记录、开始新课吗？（小朋友名单会保留）")) {
+                  if (window.confirm("确定清空本节课对局记录、开启新的一节课吗？（班级名单保留）")) {
                     onReset(true);
                     onClose();
                   }
                 }}
               >
-                🔄 开始新的一节课（保留名单）
+                🔄 开启新的一节课（保留名单）
               </button>
               <a href="/?mode=classic" className="th-chip">
                 返回原版画板课堂 →

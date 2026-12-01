@@ -1,12 +1,14 @@
-import { createMatch, gameConfigFor, other } from "./engine";
+import { STICK_SLOTS, createMatch, emptyStats, gameConfigFor, other, plantedOf } from "./engine";
 import type {
   GameNo,
   Kid,
   KidReportRow,
+  KidSeatBinding,
   LessonState,
   LotteryPair,
   MatchState,
   SideIndex,
+  SideState,
   TabletView
 } from "./types";
 
@@ -30,7 +32,8 @@ export const ANIMALS: Array<{ emoji: string; name: string; color: string }> = [
 ];
 
 export const DEFAULT_TABLET_COUNT = 8;
-export const DEFAULT_PEGS_PER_SIDE = 10;
+/** 按老师确认：默认每方 20 颗插钉（2排×10孔，100%还原教材底卡5） */
+export const DEFAULT_PEGS_PER_SIDE = 20;
 
 export function defaultKids(count = 16): Kid[] {
   return Array.from({ length: count }, (_, i) => {
@@ -64,7 +67,130 @@ export function createLesson(now: number, kids: Kid[] = defaultKids()): LessonSt
   };
 }
 
-/** 开始第 gameNo 局：为每台平板创建对局。第二局按抽签结果预先分配孩子。 */
+/** 兼容升级旧版磁盘快照，防止旧数据缺 holes/timeline 报错，并将旧默认10升至20 */
+export function normalizeMatch(raw: unknown, fallbackTablet = 1, fallbackPegs = DEFAULT_PEGS_PER_SIDE): MatchState {
+  const m = (raw ?? {}) as Record<string, unknown>;
+  const cfgRaw = (m.config ?? {}) as Record<string, unknown>;
+  const gameNo: GameNo = cfgRaw.gameNo === 2 ? 2 : 1;
+  const pegsPerSide = cfgRaw.pegsPerSide === 10 || cfgRaw.pegsPerSide === 20 ? (cfgRaw.pegsPerSide as number) : fallbackPegs;
+  const base = createMatch({
+    tablet: typeof m.tablet === "number" ? m.tablet : fallbackTablet,
+    config: gameConfigFor(gameNo, pegsPerSide),
+    now: typeof m.startedAt === "number" ? m.startedAt : Date.now(),
+    preassigned: Boolean(m.preassigned) ? ["", ""] : null
+  });
+
+  const rawSides = Array.isArray(m.sides) ? (m.sides as Array<Record<string, unknown>>) : [];
+  ([0, 1] as SideIndex[]).forEach((idx) => {
+    const rs = rawSides[idx] ?? {};
+    const target: SideState = base.sides[idx];
+    target.kidId = typeof rs.kidId === "string" ? rs.kidId : null;
+    target.seated = Boolean(rs.seated ?? rs.confirmed ?? target.kidId);
+    target.role = rs.role === "maimai" || rs.role === "paipai" ? rs.role : idx === 0 ? "paipai" : "maimai";
+    target.color = rs.color === "yellow" || rs.color === "red" ? rs.color : idx === 0 ? "red" : "yellow";
+
+    if (Array.isArray(rs.holes) && rs.holes.length === pegsPerSide) {
+      target.holes = rs.holes.map(Boolean);
+    } else {
+      const legacyPlanted = typeof rs.planted === "number" ? Math.max(0, Math.min(pegsPerSide, rs.planted)) : 0;
+      target.holes = Array.from({ length: pegsPerSide }, (_, i) => i < legacyPlanted);
+    }
+
+    if (Array.isArray(rs.stickSlots) && rs.stickSlots.length === STICK_SLOTS) {
+      target.stickSlots = rs.stickSlots.map(Boolean);
+    } else {
+      const legacyTaken = typeof rs.taken === "number" ? Math.max(0, Math.min(STICK_SLOTS, rs.taken)) : 0;
+      target.stickSlots = Array.from({ length: STICK_SLOTS }, (_, i) => i < legacyTaken);
+    }
+
+    const used = target.holes.filter(Boolean).length + target.stickSlots.filter(Boolean).length;
+    target.dishCount =
+      typeof rs.dishCount === "number"
+        ? Math.max(0, Math.min(pegsPerSide - used, rs.dishCount))
+        : Math.max(0, pegsPerSide - used);
+    target.needsHelp = Boolean(rs.needsHelp);
+    const st = (rs.stats ?? {}) as Record<string, unknown>;
+    target.stats = {
+      ...emptyStats(),
+      takeCorrect: Number(st.takeCorrect || 0),
+      takeWrong: Number(st.takeWrong || 0),
+      judgeCorrect: Number(st.judgeCorrect || 0),
+      judgeWrong: Number(st.judgeWrong || 0),
+      directCompareCount: Number(st.directCompareCount || 0),
+      helpCount: Number(st.helpCount || 0)
+    };
+  });
+
+  if (m.phase === "finished") base.phase = "finished";
+  else if (m.phase === "play" || (base.sides[0].kidId && base.sides[1].kidId && base.sides[0].seated && base.sides[1].seated)) {
+    base.phase = m.phase === "seat" ? "seat" : "play";
+  } else {
+    base.phase = "seat";
+  }
+
+  base.matchId = typeof m.matchId === "string" ? m.matchId : base.matchId;
+  base.rollerValue = typeof m.rollerValue === "number" ? m.rollerValue : null;
+  base.rollSeq = typeof m.rollSeq === "number" ? m.rollSeq : 0;
+  base.recentRolls = Array.isArray(m.recentRolls) ? m.recentRolls.map(Number).filter(Boolean) : [];
+  base.showGuideBeams = Boolean(m.showGuideBeams);
+  base.timeline = Array.isArray(m.timeline) ? (m.timeline as MatchState["timeline"]) : [];
+  base.rounds = Array.isArray(m.rounds) ? (m.rounds as MatchState["rounds"]) : [];
+  base.winner = m.winner === 0 || m.winner === 1 || m.winner === "tie" ? m.winner : null;
+  base.endedBy = m.endedBy === "pegs" || m.endedBy === "kid" || m.endedBy === "teacher" ? m.endedBy : null;
+  base.preassigned = Boolean(m.preassigned);
+  base.pinned = Boolean(m.pinned);
+  base.alerts = Array.isArray(m.alerts) ? (m.alerts as MatchState["alerts"]) : [];
+  base.version = Number(m.version || 0);
+  base.updatedAt = Number(m.updatedAt || Date.now());
+  base.lastActionAt = Number(m.lastActionAt || Date.now());
+  base.seq = Number(m.seq || base.timeline.length);
+  return base;
+}
+
+export function normalizeLesson(raw: unknown): LessonState {
+  const obj = (raw ?? {}) as Record<string, unknown>;
+  const fresh = createLesson(Date.now());
+  if (!obj || typeof obj.lessonId !== "string" || !Array.isArray(obj.kids)) {
+    return fresh;
+  }
+  const pegs = obj.pegsPerSide === 10 || obj.pegsPerSide === 20 ? (obj.pegsPerSide as number) : DEFAULT_PEGS_PER_SIDE;
+  const matchesOut: Record<number, MatchState> = {};
+  const rawMatches = (obj.matches ?? {}) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(rawMatches)) {
+    const t = Number(k);
+    if (Number.isInteger(t) && t >= 1) {
+      matchesOut[t] = normalizeMatch(v, t, pegs);
+    }
+  }
+  const archRaw = (obj.archive ?? {}) as Record<string, unknown>;
+  const g1 = Array.isArray(archRaw.game1) ? archRaw.game1.map((x) => normalizeMatch(x, 1, pegs)) : [];
+  const g2 = Array.isArray(archRaw.game2) ? archRaw.game2.map((x) => normalizeMatch(x, 1, pegs)) : [];
+
+  return {
+    lessonId: obj.lessonId,
+    stage:
+      obj.stage === "demo" ||
+      obj.stage === "game1" ||
+      obj.stage === "lottery" ||
+      obj.stage === "game2" ||
+      obj.stage === "review" ||
+      obj.stage === "ended"
+        ? obj.stage
+        : "lobby",
+    tabletCount: typeof obj.tabletCount === "number" ? obj.tabletCount : DEFAULT_TABLET_COUNT,
+    pegsPerSide: pegs,
+    kids: obj.kids as Kid[],
+    matches: matchesOut,
+    archive: { game1: g1, game2: g2 },
+    lottery: (obj.lottery as LessonState["lottery"]) ?? null,
+    currentGame: obj.currentGame === 1 || obj.currentGame === 2 ? obj.currentGame : null,
+    reviewFocus: (obj.reviewFocus as LessonState["reviewFocus"]) ?? null,
+    createdAt: Number(obj.createdAt || Date.now()),
+    updatedAt: Number(obj.updatedAt || Date.now()),
+    version: Number(obj.version || 0)
+  };
+}
+
 export function startGame(lesson: LessonState, gameNo: GameNo, now: number): LessonState {
   const next = structuredClone(lesson);
   archiveCurrent(next);
@@ -85,7 +211,6 @@ export function startGame(lesson: LessonState, gameNo: GameNo, now: number): Les
   return touch(next, now);
 }
 
-/** 把当前进行中的对局放进归档（同一局重复开始时覆盖） */
 export function archiveCurrent(lesson: LessonState) {
   if (!lesson.currentGame) return;
   const list = Object.values(lesson.matches);
@@ -100,7 +225,6 @@ export function touch(lesson: LessonState, now: number): LessonState {
   return lesson;
 }
 
-/** 第一局里实际在玩的搭档（用来避免第二局重复） */
 export function game1Partners(lesson: LessonState): Array<[string, string]> {
   const source = lesson.currentGame === 1 ? Object.values(lesson.matches) : lesson.archive.game1;
   const pairs: Array<[string, string]> = [];
@@ -123,10 +247,6 @@ function shuffle<T>(arr: T[], rng: () => number): T[] {
 
 export const TEACHER_KID_ID = "teacher";
 
-/**
- * 随机两两配对：不和第一局的搭档重复；人数为奇数时最后一个孩子和"老师"一组。
- * 参与者：第一局玩过的孩子；如果第一局没人玩（直接抽签），用全部出勤的孩子。
- */
 export function drawLottery(lesson: LessonState, rng: () => number, now: number): LessonState {
   const next = structuredClone(lesson);
   const partners = game1Partners(next);
@@ -162,7 +282,6 @@ export function drawLottery(lesson: LessonState, rng: () => number, now: number)
   return touch(next, now);
 }
 
-/** 老师手动交换两个孩子的位置 */
 export function swapLotteryKids(lesson: LessonState, kidA: string, kidB: string, now: number): LessonState {
   const next = structuredClone(lesson);
   if (!next.lottery) return lesson;
@@ -181,6 +300,20 @@ export function swapLotteryKids(lesson: LessonState, kidA: string, kidB: string,
   return touch(next, now);
 }
 
+/** 全局座位绑定表（精确到几号平板、左席还是右席） */
+export function buildSeatBindings(lesson: LessonState): Record<string, KidSeatBinding> {
+  const map: Record<string, KidSeatBinding> = {};
+  for (const m of Object.values(lesson.matches)) {
+    ([0, 1] as SideIndex[]).forEach((side) => {
+      const kidId = m.sides[side].kidId;
+      if (kidId) {
+        map[kidId] = { kidId, tablet: m.tablet, side };
+      }
+    });
+  }
+  return map;
+}
+
 export function kidIdsOnOtherTablets(lesson: LessonState, tablet: number): Set<string> {
   const set = new Set<string>();
   for (const m of Object.values(lesson.matches)) {
@@ -196,7 +329,7 @@ export function tabletView(lesson: LessonState, tablet: number, now: number): Ta
     stage: lesson.stage,
     tablet,
     kids: lesson.kids,
-    takenKidIds: [...kidIdsOnOtherTablets(lesson, tablet)],
+    seatBindings: buildSeatBindings(lesson),
     match: lesson.matches[tablet] ?? null,
     lotteryPair: lesson.lottery?.pairs.find((p) => p.tablet === tablet) ?? null,
     lotteryConfirmed: Boolean(lesson.lottery?.confirmed),
@@ -215,7 +348,6 @@ export function findKid(lesson: Pick<LessonState, "kids">, kidId: string | null 
   return lesson.kids.find((k) => k.id === kidId) ?? null;
 }
 
-/** 课后报告：每个孩子两局的表现 */
 export function buildReport(lesson: LessonState): KidReportRow[] {
   const games: Array<{ gameNo: GameNo; matches: MatchState[] }> = [
     { gameNo: 1, matches: lesson.currentGame === 1 ? Object.values(lesson.matches) : lesson.archive.game1 },
@@ -232,8 +364,7 @@ export function buildReport(lesson: LessonState): KidReportRow[] {
       takeWrong: 0,
       judgeCorrect: 0,
       judgeWrong: 0,
-      finalCorrect: 0,
-      finalWrong: 0,
+      directCompareCount: 0,
       helpCount: 0
     });
   }
@@ -245,23 +376,24 @@ export function buildReport(lesson: LessonState): KidReportRow[] {
         const row = rows.get(side.kidId);
         if (!row) return;
         const opp = m.sides[other(i)];
+        const myP = plantedOf(side);
+        const oppP = plantedOf(opp);
         const result: KidReportRow["games"][number]["result"] =
           m.phase !== "finished" || m.winner == null ? "unfinished" : m.winner === "tie" ? "tie" : m.winner === i ? "win" : "lose";
         row.games.push({
           gameNo,
           tablet: m.tablet,
           opponentId: opp.kidId,
-          myPlanted: side.planted,
-          opponentPlanted: opp.planted,
+          myPlanted: myP,
+          opponentPlanted: oppP,
           result,
-          rounds: m.history.length
+          rounds: m.rounds.length
         });
         row.takeCorrect += side.stats.takeCorrect;
         row.takeWrong += side.stats.takeWrong;
         row.judgeCorrect += side.stats.judgeCorrect;
         row.judgeWrong += side.stats.judgeWrong;
-        row.finalCorrect += side.stats.finalCorrect;
-        row.finalWrong += side.stats.finalWrong;
+        row.directCompareCount += side.stats.directCompareCount;
         row.helpCount += side.stats.helpCount;
       });
     }
@@ -281,12 +413,11 @@ export function reportCsv(lesson: LessonState): string {
     "第二局对手",
     "第二局地盘(我:对方)",
     "第二局结果",
-    "按数取物-一次拿对",
-    "按数取物-拿错次数",
-    "比多少-说对",
-    "比多少-说错",
-    "比地盘-说对",
-    "比地盘-说错",
+    "按数取物-吻合轮次",
+    "按数取物-偏差轮次",
+    "比较操作-正确轮次",
+    "比较操作-偏差轮次",
+    "直接看数比大小轮次",
     "求助次数"
   ];
   const lines = rows.map((r) => {
@@ -304,8 +435,7 @@ export function reportCsv(lesson: LessonState): string {
       r.takeWrong,
       r.judgeCorrect,
       r.judgeWrong,
-      r.finalCorrect,
-      r.finalWrong,
+      r.directCompareCount,
       r.helpCount
     ];
   });

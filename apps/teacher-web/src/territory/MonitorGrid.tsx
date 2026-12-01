@@ -1,49 +1,67 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   findKid,
+  plantedOf,
+  replayBoardAt,
+  type GridEvent,
   type Kid,
   type LessonState,
   type MatchAlert,
   type MatchPhase,
   type MatchState,
+  type TabletLockInfo,
   type TeacherMatchAction
 } from "@smart-classroom/territory-core";
+import { BoardMiniPreview } from "./BoardMiniPreview";
+import { TactileBoard3D } from "./TactileBoard3D";
+import { teacherSound } from "./sound";
 
 interface MonitorGridProps {
   lesson: LessonState;
   onlineTablets: Record<number, boolean>;
+  tabletLocks: Record<number, TabletLockInfo>;
   onMatchAction: (tablet: number, action: TeacherMatchAction) => void;
+  onReleaseTablet: (tablet: number) => void;
   onEndAll: () => void;
   onNextStage: () => void;
   nextStageLabel: string;
 }
 
 const PHASE_LABEL: Record<MatchPhase, string> = {
-  pick_kid: "选头像",
-  pick_role: "选角色",
-  pick_color: "选颜色",
-  pick_first: "定先手",
-  roll: "掷数中",
-  take: "取插钉",
-  judge: "比多少",
-  plant: "插地盘",
-  tie: "平局重来",
-  final_judge: "比地盘",
+  seat: "入座中",
+  play: "对局中",
   finished: "已完成"
 };
 
 const ALERT_LABEL: Record<MatchAlert["kind"], string> = {
-  take_wrong: "取错数量",
-  judge_wrong: "比多少错",
-  final_wrong: "比地盘错",
-  help: "🙋 找老师",
-  idle: "久未操作"
+  take_mismatch: "💡 按数取物偏差",
+  rule_slip: "💡 插/收规则提醒",
+  direct_compare: "🌟 直接看数比大小",
+  help: "🙋 呼叫老师",
+  idle: "⏳ 久未操作"
 };
+
+export function describeGridEvent(ev: GridEvent | null, k0Name: string, k1Name: string): string {
+  if (!ev) return "开局初始状态（插钉均在两侧木盘内）";
+  if (ev.kind === "swap_colors") return "双方互换了红黄插钉颜色";
+  if (ev.kind === "roll") return `掷出了数字 ${ev.value}`;
+  const who = ev.side === 0 ? `左席 ${k0Name}` : `右席 ${k1Name}`;
+  const fmtZone = (z: typeof ev.from) => {
+    if (z.zone === "dish") return "侧边木盘";
+    if (z.zone === "stick") return `木棍第 ${z.index + 1} 格`;
+    const row = Math.floor(z.index / 10) + 1;
+    const col = (z.index % 10) + 1;
+    return `地盘第${row}排第${col}孔`;
+  };
+  return `${who}：从【${fmtZone(ev.from)}】移到【${fmtZone(ev.to)}】`;
+}
 
 export function MonitorGrid({
   lesson,
   onlineTablets,
+  tabletLocks,
   onMatchAction,
+  onReleaseTablet,
   onEndAll,
   onNextStage,
   nextStageLabel
@@ -68,15 +86,14 @@ export function MonitorGrid({
 
   return (
     <div className="th-monitor-wrap">
-      {/* Summary bar */}
       <div className="th-monitor-bar">
         <div className="th-monitor-stats">
           <span className="th-stat-badge">
-            {gameNo === 1 ? "🎲 第一局：骰子 1–6" : "🎡 第二局：转盘 1–7"}
+            {gameNo === 1 ? "🎲 第一局：3D 数字骰子 (1–6)" : "🎡 第二局：3D 数字转盘 (1–7)"} · 每方{lesson.pegsPerSide}颗
           </span>
           <span className="th-stat-badge">📱 在线平板：{onlineCount}/{lesson.tabletCount}</span>
           <span className="th-stat-badge">✅ 已完成：{finishedCount}/{lesson.tabletCount}</span>
-          {helpCount > 0 && <span className="th-stat-badge warn">🙋 {helpCount} 组求助中</span>}
+          {helpCount > 0 && <span className="th-stat-badge warn">🙋 {helpCount} 组呼叫老师</span>}
         </div>
         <div className="th-monitor-actions">
           <button type="button" className="th-chip danger" onClick={onEndAll}>
@@ -88,39 +105,75 @@ export function MonitorGrid({
         </div>
       </div>
 
-      {/* 2x4 Tablet Cards */}
       <div className="th-monitor-grid">
         {tablets.map((t) => {
-          const m = lesson.matches[t];
+          const m = lesson.matches[t] ?? null;
           const online = Boolean(onlineTablets[t]);
+          const hasHelp = Boolean(m && (m.sides[0].needsHelp || m.sides[1].needsHelp));
+          const unseen = m?.alerts.slice().reverse().find((a) => !a.seen) ?? null;
+
           return (
-            <TabletCard
+            <div
               key={t}
-              tablet={t}
-              match={m ?? null}
-              kids={lesson.kids}
-              online={online}
-              onZoom={() => {
+              className={`th-tcard ${hasHelp ? "has-help" : unseen ? "has-alert" : ""} ${m?.phase === "finished" ? "done" : ""}`}
+              onClick={() => {
                 setZoomTablet(t);
                 if (m && m.alerts.some((a) => !a.seen)) {
                   onMatchAction(t, { type: "t_seen_alerts" });
                 }
               }}
-              onPin={() => m && onMatchAction(t, { type: "t_pin", pinned: !m.pinned })}
-              onSkip={() => m && onMatchAction(t, { type: "t_skip" })}
-            />
+            >
+              <div className="th-tcard-head">
+                <div className="th-tcard-id">
+                  <span className={`th-dot ${online ? "on" : "off"}`} />
+                  <b>{t}号平板</b>
+                  {m && <span className="th-phase-pill">{PHASE_LABEL[m.phase]}</span>}
+                </div>
+                <div className="th-tcard-right">
+                  {m && m.timeline.length > 0 && <span className="th-round-sm">{m.timeline.length}步</span>}
+                  {m && (
+                    <button
+                      type="button"
+                      className={`th-pin-btn ${m.pinned ? "on" : ""}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMatchAction(t, { type: "t_pin", pinned: !m.pinned });
+                      }}
+                    >
+                      {m.pinned ? "📌 已选交流" : "📌 选入交流"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(hasHelp || unseen) && (
+                <div className={`th-alert-strip ${hasHelp ? "help" : ""}`}>
+                  {hasHelp ? "🙋 小朋友正在呼叫老师！" : unseen?.detail ?? ALERT_LABEL[unseen!.kind]}
+                </div>
+              )}
+
+              {m ? <BoardMiniPreview match={m} kids={lesson.kids} /> : <div className="th-mini-empty">等待开启</div>}
+
+              <div className="th-tcard-foot">
+                <span>
+                  地盘 <b>{m ? plantedOf(m.sides[0]) : 0}</b> : <b>{m ? plantedOf(m.sides[1]) : 0}</b>
+                </span>
+                <span className="th-replay-hint">🎬 点开看 3D 实时 / 回放</span>
+              </div>
+            </div>
           );
         })}
       </div>
 
-      {/* Zoom Modal */}
       {zoomed && (
         <div className="th-modal-backdrop" onClick={() => setZoomTablet(null)}>
-          <div className="th-modal-card wide" onClick={(e) => e.stopPropagation()}>
-            <ZoomMatchModal
+          <div className="th-modal-card xwide" onClick={(e) => e.stopPropagation()}>
+            <ZoomReplayModal
               match={zoomed}
               kids={lesson.kids}
+              lockInfo={tabletLocks[zoomed.tablet]}
               onAction={(a) => onMatchAction(zoomed.tablet, a)}
+              onReleaseTablet={() => onReleaseTablet(zoomed.tablet)}
               onClose={() => setZoomTablet(null)}
             />
           </div>
@@ -130,223 +183,217 @@ export function MonitorGrid({
   );
 }
 
-function TabletCard({
-  tablet,
+function ZoomReplayModal({
   match,
   kids,
-  online,
-  onZoom,
-  onPin,
-  onSkip
-}: {
-  tablet: number;
-  match: MatchState | null;
-  kids: Kid[];
-  online: boolean;
-  onZoom: () => void;
-  onPin: () => void;
-  onSkip: () => void;
-}) {
-  const k0 = findKid({ kids }, match?.sides[0].kidId);
-  const k1 = findKid({ kids }, match?.sides[1].kidId);
-  const hasHelp = Boolean(match && (match.sides[0].needsHelp || match.sides[1].needsHelp));
-  const unseenAlert = match?.alerts.slice().reverse().find((a) => !a.seen) ?? null;
-  const maxPegs = match?.config.pegsPerSide ?? 10;
-
-  return (
-    <div
-      className={`th-tcard ${hasHelp ? "has-help" : unseenAlert ? "has-alert" : ""} ${match?.phase === "finished" ? "done" : ""}`}
-      onClick={onZoom}
-    >
-      <div className="th-tcard-head">
-        <div className="th-tcard-id">
-          <span className={`th-dot ${online ? "on" : "off"}`} />
-          <b>{tablet}号平板</b>
-          {match && <span className="th-phase-pill">{PHASE_LABEL[match.phase]}</span>}
-        </div>
-        <div className="th-tcard-right">
-          {match && match.roundNo > 0 && <span className="th-round-sm">第{match.roundNo}轮</span>}
-          {match && (
-            <button
-              type="button"
-              className={`th-pin-btn ${match.pinned ? "on" : ""}`}
-              title="标记保留，用于交流环节3D展示"
-              onClick={(e) => {
-                e.stopPropagation();
-                onPin();
-              }}
-            >
-              {match.pinned ? "📌 已保留" : "📌 保留"}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Alert strip */}
-      {(hasHelp || unseenAlert) && (
-        <div className={`th-alert-strip ${hasHelp ? "help" : ""}`}>
-          {hasHelp ? "🙋 小朋友正在求助！" : `⚠️ ${ALERT_LABEL[unseenAlert!.kind]}`}
-        </div>
-      )}
-
-      {/* Mini live pegboard preview */}
-      {match ? (
-        <div className="th-mini-board">
-          {/* Side 1 (top) */}
-          <div className={`th-mini-side ${match.turn === 1 ? "turn" : ""}`}>
-            <span className="th-mini-kid">
-              {k1 ? `${k1.animal} ${k1.name}` : "等待选人"}
-              {match.sides[1].roll != null && <em className="th-roll-tag">{match.sides[1].roll}</em>}
-            </span>
-            <div className="th-mini-dots">
-              {Array.from({ length: maxPegs }, (_, i) => (
-                <span
-                  key={i}
-                  className={`mdot ${i < match.sides[1].planted ? `filled ${match.sides[1].color ?? "yellow"}` : ""}`}
-                />
-              ))}
-            </div>
-            <div className="th-mini-taken">
-              木棍旁：{match.sides[1].taken} 颗
-            </div>
-          </div>
-
-          <div className="th-mini-stick" />
-
-          {/* Side 0 (bottom) */}
-          <div className={`th-mini-side ${match.turn === 0 ? "turn" : ""}`}>
-            <div className="th-mini-taken">
-              木棍旁：{match.sides[0].taken} 颗
-            </div>
-            <div className="th-mini-dots">
-              {Array.from({ length: maxPegs }, (_, i) => (
-                <span
-                  key={i}
-                  className={`mdot ${i < match.sides[0].planted ? `filled ${match.sides[0].color ?? "red"}` : ""}`}
-                />
-              ))}
-            </div>
-            <span className="th-mini-kid">
-              {k0 ? `${k0.animal} ${k0.name}` : "等待选人"}
-              {match.sides[0].roll != null && <em className="th-roll-tag">{match.sides[0].roll}</em>}
-            </span>
-          </div>
-        </div>
-      ) : (
-        <div className="th-mini-empty">等待开局</div>
-      )}
-
-      <div className="th-tcard-foot">
-        <span>
-          地盘 <b>{match?.sides[0].planted ?? 0}</b> : <b>{match?.sides[1].planted ?? 0}</b>
-        </span>
-        {match && match.phase !== "finished" && (
-          <button
-            type="button"
-            className="th-mini-act"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSkip();
-            }}
-          >
-            帮过这步
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ZoomMatchModal({
-  match,
-  kids,
+  lockInfo,
   onAction,
+  onReleaseTablet,
   onClose
 }: {
   match: MatchState;
   kids: Kid[];
+  lockInfo?: TabletLockInfo;
   onAction: (a: TeacherMatchAction) => void;
+  onReleaseTablet: () => void;
   onClose: () => void;
 }) {
+  const total = match.timeline.length;
+  const [liveFollow, setLiveFollow] = useState(true);
+  const [step, setStep] = useState(total);
+  const [playing, setPlaying] = useState(false);
+  const [alignCompare, setAlignCompare] = useState(false);
+
+  useEffect(() => {
+    if (liveFollow) setStep(match.timeline.length);
+  }, [match.timeline.length, liveFollow]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => {
+      setStep((prev) => {
+        if (prev >= match.timeline.length) {
+          setPlaying(false);
+          return prev;
+        }
+        teacherSound.sfxPop((prev % 5) + 1);
+        return prev + 1;
+      });
+    }, 520);
+    return () => window.clearInterval(timer);
+  }, [playing, match.timeline.length]);
+
+  const snap = useMemo(() => replayBoardAt(match, step), [match, step]);
   const k0 = findKid({ kids }, match.sides[0].kidId);
   const k1 = findKid({ kids }, match.sides[1].kidId);
 
   return (
-    <div className="th-zoom">
+    <div className="th-zoom-replay">
       <div className="th-zoom-head">
-        <h2>
-          {match.tablet}号平板 · {match.config.gameNo === 1 ? "第一局（骰子 1–6）" : "第二局（转盘 1–7）"} ·{" "}
-          {PHASE_LABEL[match.phase]}
-        </h2>
-        <button type="button" className="th-chip" onClick={onClose}>
-          ✕ 关闭
-        </button>
-      </div>
-
-      <div className="th-zoom-players">
-        {[0, 1].map((idx) => {
-          const s = match.sides[idx as 0 | 1];
-          const k = idx === 0 ? k0 : k1;
-          return (
-            <div key={idx} className="th-zoom-pcard">
-              <div className="th-zoom-pname">
-                <span>{k?.animal ?? "🙂"}</span>
-                <b>{k?.name ?? "未选人"}</b>
-                <span className="sub">({s.role === "paipai" ? "派派" : s.role === "maimai" ? "麦麦" : "未选角色"})</span>
-              </div>
-              <div className="th-zoom-stats">
-                <span>地盘：{s.planted}/{match.config.pegsPerSide}</span>
-                <span>取钉：对 {s.stats.takeCorrect} / 错 {s.stats.takeWrong}</span>
-                <span>比多少：对 {s.stats.judgeCorrect} / 错 {s.stats.judgeWrong}</span>
-              </div>
-              {s.needsHelp && (
-                <button
-                  type="button"
-                  className="th-chip danger"
-                  onClick={() => onAction({ type: "t_clear_help", side: idx as 0 | 1 })}
-                >
-                  🙋 已处理求助
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Round history */}
-      <div className="th-zoom-history">
-        <h3>回合记录（共 {match.history.length} 轮）</h3>
-        {match.history.length === 0 ? (
-          <p className="muted">还没有完成第一轮</p>
-        ) : (
-          <div className="th-hist-list">
-            {match.history.map((h) => (
-              <div key={h.roundNo} className="th-hist-pill">
-                第{h.roundNo}轮：{k0?.name ?? "A"} <b>{h.rolls[0]}</b> vs {k1?.name ?? "B"} <b>{h.rolls[1]}</b> →{" "}
-                {h.winner === "tie" ? "平局" : h.winner === 0 ? `${k0?.name ?? "A"}插钉` : `${k1?.name ?? "B"}插钉`}
-              </div>
-            ))}
+        <div>
+          <h2>
+            {match.tablet}号平板 · {k0?.name ?? "左席"} vs {k1?.name ?? "右席"}（{PHASE_LABEL[match.phase]}）
+          </h2>
+          <div className="th-step-desc">
+            {describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方")}
           </div>
+        </div>
+        <div className="th-hud-group">
+          {lockInfo?.online && (
+            <button
+              type="button"
+              className="th-chip"
+              title="如果学生端选错平板号，点此解除该平板设备绑定"
+              onClick={onReleaseTablet}
+            >
+              🔓 解绑平板设备
+            </button>
+          )}
+          <button type="button" className="th-chip" onClick={onClose}>
+            ✕ 关闭
+          </button>
+        </div>
+      </div>
+
+      <div className="th-zoom-canvas-box">
+        <TactileBoard3D
+          roller={match.config.roller}
+          pegsPerSide={match.config.pegsPerSide}
+          colors={snap.colors}
+          dishCount={snap.dishCount}
+          stickSlots={snap.stickSlots}
+          holes={snap.holes}
+          rollerValue={snap.rollerValue}
+          rollSeq={0}
+          showStickBeams
+          alignTerritoryCompare={alignCompare}
+          interactive={false}
+          replayEvent={snap.lastEvent}
+          replayStepKey={snap.step}
+        />
+      </div>
+
+      {/* 回放进度控制栏 */}
+      <div className="th-replay-bar">
+        <button
+          type="button"
+          className="th-chip"
+          onClick={() => {
+            setLiveFollow(false);
+            setPlaying(false);
+            setStep(0);
+          }}
+        >
+          ⏮ 开局
+        </button>
+        <button
+          type="button"
+          className="th-chip"
+          onClick={() => {
+            setLiveFollow(false);
+            setPlaying(false);
+            setStep((s) => Math.max(0, s - 1));
+          }}
+        >
+          ⏪ 上一步
+        </button>
+        <button
+          type="button"
+          className="th-btn-hero small"
+          disabled={total === 0}
+          onClick={() => {
+            setLiveFollow(false);
+            if (step >= total) setStep(0);
+            setPlaying((p) => !p);
+          }}
+        >
+          {playing ? "⏸ 暂停回放" : "▶ 逐步回放"}
+        </button>
+        <button
+          type="button"
+          className="th-chip"
+          onClick={() => {
+            setLiveFollow(false);
+            setPlaying(false);
+            setStep((s) => Math.min(total, s + 1));
+          }}
+        >
+          下一步 ⏩
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(1, total)}
+          value={step}
+          onChange={(e) => {
+            setLiveFollow(false);
+            setPlaying(false);
+            setStep(Number(e.target.value));
+          }}
+          className="th-replay-slider"
+        />
+        <span className="th-step-counter">
+          {step}/{total} 步 {liveFollow ? "(实时)" : "(回放)"}
+        </span>
+        {!liveFollow && (
+          <button
+            type="button"
+            className="th-chip active"
+            onClick={() => {
+              setPlaying(false);
+              setLiveFollow(true);
+              setStep(total);
+            }}
+          >
+            🔴 回到实时
+          </button>
         )}
       </div>
 
-      <div className="th-zoom-actions">
-        <button type="button" className="th-chip" onClick={() => onAction({ type: "t_pin", pinned: !match.pinned })}>
-          {match.pinned ? "📌 取消保留" : "📌 保留到交流环节"}
-        </button>
-        {match.phase !== "finished" && (
-          <>
-            <button type="button" className="th-chip" onClick={() => onAction({ type: "t_skip" })}>
-              ✨ 帮过这一步
+      {/* 回合快捷书签 + 老师干预操作 */}
+      <div className="th-zoom-foot">
+        <div className="th-round-bookmarks">
+          {match.rounds.map((r) => (
+            <button
+              key={r.roundNo}
+              type="button"
+              className="th-mini-act"
+              onClick={() => {
+                setLiveFollow(false);
+                setStep(r.startStep);
+                setPlaying(true);
+              }}
+            >
+              ▶ 第{r.roundNo}轮 ({r.peakStick[0]}:{r.peakStick[1]}) {r.tag ? `· ${r.tag}` : ""}
             </button>
+          ))}
+        </div>
+
+        <div className="th-hud-group">
+          <button
+            type="button"
+            className={`th-chip ${alignCompare ? "active" : ""}`}
+            onClick={() => setAlignCompare((v) => !v)}
+          >
+            ✨ 排队对齐比地盘
+          </button>
+          <button type="button" className="th-chip" onClick={() => onAction({ type: "t_pin", pinned: !match.pinned })}>
+            {match.pinned ? "📌 取消收藏" : "📌 收藏到交流"}
+          </button>
+          {match.phase === "seat" && (
+            <button type="button" className="th-chip" onClick={() => onAction({ type: "t_seat_skip" })}>
+              ⏭ 跳过入座直接玩
+            </button>
+          )}
+          {match.phase === "play" && (
             <button type="button" className="th-chip danger" onClick={() => onAction({ type: "t_end" })}>
-              ⏹ 结束本局比地盘
+              ⏹ 结束比地盘
             </button>
-          </>
-        )}
-        <button type="button" className="th-chip" onClick={() => onAction({ type: "t_restart" })}>
-          🔄 本局重开
-        </button>
+          )}
+          <button type="button" className="th-chip" onClick={() => onAction({ type: "t_restart" })}>
+            🔄 本局重开
+          </button>
+        </div>
       </div>
     </div>
   );

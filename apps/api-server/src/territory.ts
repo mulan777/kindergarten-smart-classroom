@@ -12,7 +12,10 @@ import {
   createLesson,
   defaultKids,
   drawLottery,
+  findKid,
   kidIdsOnOtherTablets,
+  normalizeLesson,
+  plantedOf,
   reduceMatch,
   reportCsv,
   startGame,
@@ -25,6 +28,7 @@ import {
   type LessonStage,
   type LessonState,
   type MatchAction,
+  type TabletLockInfo,
   type TeacherMatchAction
 } from "@smart-classroom/territory-core";
 
@@ -56,10 +60,9 @@ export class TerritoryStore {
     }
     try {
       const raw = await fsp.readFile(this.snapshotFile, "utf8");
-      const parsed = JSON.parse(raw) as LessonState;
-      if (parsed && typeof parsed.lessonId === "string" && Array.isArray(parsed.kids)) {
-        this.lesson = parsed;
-      }
+      const parsed = JSON.parse(raw) as unknown;
+      this.lesson = normalizeLesson(parsed);
+      await this.persistSnapshot();
     } catch (err) {
       console.error("[territory] failed to load snapshot, starting fresh:", err);
       this.lesson = createLesson(Date.now());
@@ -178,12 +181,12 @@ export class TerritoryStore {
   resetLesson(keepKids = true): LessonState {
     const now = Date.now();
     const kids = keepKids ? structuredClone(this.lesson.kids) : defaultKids();
-    const pegs = this.lesson.pegsPerSide;
+    const pegs = keepKids ? this.lesson.pegsPerSide : 20;
     const tablets = this.lesson.tabletCount;
     this.lesson = createLesson(now, kids);
     this.lesson.pegsPerSide = pegs;
     this.lesson.tabletCount = tablets;
-    this.logEvent("teacher", "reset_lesson", { keepKids });
+    this.logEvent("teacher", "reset_lesson", { keepKids, pegsPerSide: pegs });
     void this.persistSnapshot();
     return this.lesson;
   }
@@ -191,7 +194,7 @@ export class TerritoryStore {
   applyMatchAction(tablet: number, action: MatchAction, actor: "kid" | "teacher"): { ok: boolean; error?: string } {
     const match = this.lesson.matches[tablet];
     if (!match) {
-      return { ok: false, error: "当前平板还没有对局" };
+      return { ok: false, error: "当前平板还没有开启对局" };
     }
     const now = Date.now();
     const res = reduceMatch(match, action, {
@@ -204,9 +207,13 @@ export class TerritoryStore {
       return { ok: false, error: res.error };
     }
     this.lesson.matches[tablet] = res.state;
-    archiveCurrent(this.lesson);
     touch(this.lesson, now);
-    this.logEvent(actor, `match:${action.type}`, { tablet, action, phase: res.state.phase, roundNo: res.state.roundNo });
+    this.logEvent(actor, `match:${action.type}`, {
+      tablet,
+      action,
+      phase: res.state.phase,
+      stepCount: res.state.timeline.length
+    });
     void this.persistSnapshot();
     return { ok: true };
   }
@@ -219,7 +226,7 @@ export class TerritoryStore {
       const tablet = Number(key);
       const match = this.lesson.matches[tablet];
       if (!match) continue;
-      const updated = checkIdle(match, now, 65_000);
+      const updated = checkIdle(match, now, 75_000);
       if (updated) {
         this.lesson.matches[tablet] = updated;
         changed.push(tablet);
@@ -237,12 +244,12 @@ export class TerritoryStore {
     const g2 = this.lesson.currentGame === 2 ? Object.values(this.lesson.matches) : this.lesson.archive.game2;
     const g1 = this.lesson.currentGame === 1 ? Object.values(this.lesson.matches) : this.lesson.archive.game1;
     for (const m of g2) {
-      const total = m.sides[0].planted + m.sides[1].planted;
-      if (total > 0) candidates.push({ gameNo: 2, tablet: m.tablet, pinned: m.pinned, score: total });
+      const total = plantedOf(m.sides[0]) + plantedOf(m.sides[1]) + m.timeline.length;
+      if (total > 0 || m.pinned) candidates.push({ gameNo: 2, tablet: m.tablet, pinned: m.pinned, score: total });
     }
     for (const m of g1) {
-      const total = m.sides[0].planted + m.sides[1].planted;
-      if (total > 0) candidates.push({ gameNo: 1, tablet: m.tablet, pinned: m.pinned, score: total });
+      const total = plantedOf(m.sides[0]) + plantedOf(m.sides[1]) + m.timeline.length;
+      if (total > 0 || m.pinned) candidates.push({ gameNo: 1, tablet: m.tablet, pinned: m.pinned, score: total });
     }
     candidates.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.score - a.score);
     const top = candidates[0];
@@ -283,17 +290,64 @@ function synthesizeEdgeTts(text: string, outPath: string): Promise<boolean> {
   });
 }
 
+interface TabletLease {
+  deviceId: string;
+  sockets: Set<string>;
+  updatedAt: number;
+}
+
 export function mountTerritory(app: express.Express, io: IOServer, opts: TerritoryMountOptions): TerritoryStore {
   const store = new TerritoryStore(opts.dataDir);
   const ttsCacheDir = path.join(opts.dataDir, "tts-cache");
   fs.mkdirSync(ttsCacheDir, { recursive: true });
   void store.load();
 
+  const nsp = io.of("/territory");
+  /** 平板独占租约：一台物理平板 (deviceId) 独占一个平板编号，防止多机误选同一编号互撞 */
+  const tabletLeases = new Map<number, TabletLease>();
+
+  function getOnlineMap(): Record<number, boolean> {
+    const out: Record<number, boolean> = {};
+    const count = store.getLesson().tabletCount;
+    for (let t = 1; t <= count; t += 1) {
+      out[t] = (tabletLeases.get(t)?.sockets.size ?? 0) > 0;
+    }
+    return out;
+  }
+
+  function getTabletLocks(): Record<number, TabletLockInfo> {
+    const lesson = store.getLesson();
+    const out: Record<number, TabletLockInfo> = {};
+    for (let t = 1; t <= lesson.tabletCount; t += 1) {
+      const lease = tabletLeases.get(t);
+      const online = Boolean(lease && lease.sockets.size > 0);
+      const match = lesson.matches[t];
+      const k0 = findKid(lesson, match?.sides[0].kidId)?.name ?? null;
+      const k1 = findKid(lesson, match?.sides[1].kidId)?.name ?? null;
+      out[t] = {
+        tablet: t,
+        online,
+        holderDeviceId: online ? lease!.deviceId : null,
+        kidNames: [k0, k1]
+      };
+    }
+    return out;
+  }
+
   // --- HTTP API ---
   const router = express.Router();
 
   router.get("/state", (_req, res) => {
-    res.json({ ok: true, lesson: store.getLesson(), onlineTablets: getOnlineMap() });
+    res.json({
+      ok: true,
+      lesson: store.getLesson(),
+      onlineTablets: getOnlineMap(),
+      tabletLocks: getTabletLocks()
+    });
+  });
+
+  router.get("/locks", (_req, res) => {
+    res.json({ ok: true, tabletLocks: getTabletLocks() });
   });
 
   router.get("/tablet/:tablet", (req, res) => {
@@ -359,24 +413,39 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
 
   app.use("/territory", router);
 
-  // --- Socket.IO /territory namespace ---
-  const nsp = io.of("/territory");
-  const tabletSockets = new Map<number, Set<string>>();
+  // --- Socket.IO Broadcast Helpers ---
+  let teacherTimer: ReturnType<typeof setTimeout> | null = null;
+  let teacherLastSent = 0;
 
-  function getOnlineMap(): Record<number, boolean> {
-    const out: Record<number, boolean> = {};
-    const count = store.getLesson().tabletCount;
-    for (let t = 1; t <= count; t += 1) {
-      out[t] = (tabletSockets.get(t)?.size ?? 0) > 0;
+  function broadcastLocks() {
+    nsp.emit("server:tablet_locks", getTabletLocks());
+  }
+
+  function broadcastTeachersNow() {
+    if (teacherTimer) {
+      clearTimeout(teacherTimer);
+      teacherTimer = null;
     }
-    return out;
+    teacherLastSent = Date.now();
+    nsp.to("teachers").emit("server:lesson_state", {
+      lesson: store.getLesson(),
+      onlineTablets: getOnlineMap(),
+      tabletLocks: getTabletLocks()
+    });
   }
 
   function broadcastTeachers() {
-    nsp.to("teachers").emit("server:lesson_state", {
-      lesson: store.getLesson(),
-      onlineTablets: getOnlineMap()
-    });
+    const elapsed = Date.now() - teacherLastSent;
+    if (elapsed >= 100) {
+      broadcastTeachersNow();
+      return;
+    }
+    if (!teacherTimer) {
+      teacherTimer = setTimeout(() => {
+        teacherTimer = null;
+        broadcastTeachersNow();
+      }, 100 - elapsed);
+    }
   }
 
   function broadcastAllTablets() {
@@ -384,6 +453,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     for (let t = 1; t <= count; t += 1) {
       nsp.to(`tablet:${t}`).emit("server:tablet_view", store.getTabletView(t));
     }
+    broadcastLocks();
   }
 
   function broadcastTablet(tablet: number) {
@@ -391,7 +461,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
   }
 
   function broadcastEveryone() {
-    broadcastTeachers();
+    broadcastTeachersNow();
     broadcastAllTablets();
   }
 
@@ -399,28 +469,73 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     const prev = socket.data.tablet as number | undefined;
     if (prev != null) {
       socket.leave(`tablet:${prev}`);
-      const set = tabletSockets.get(prev);
-      if (set) {
-        set.delete(socket.id);
-        if (set.size === 0) tabletSockets.delete(prev);
+      const lease = tabletLeases.get(prev);
+      if (lease) {
+        lease.sockets.delete(socket.id);
+        if (lease.sockets.size === 0) {
+          tabletLeases.delete(prev);
+        }
       }
       socket.data.tablet = undefined;
     }
   }
 
+  function forceReleaseTablet(tablet: number, reason: string) {
+    const lease = tabletLeases.get(tablet);
+    if (!lease) return;
+    for (const sid of [...lease.sockets]) {
+      const sock = nsp.sockets.get(sid);
+      if (sock) {
+        sock.emit("server:tablet_kicked", { tablet, reason });
+        sock.leave(`tablet:${tablet}`);
+        sock.data.tablet = undefined;
+      }
+    }
+    tabletLeases.delete(tablet);
+  }
+
   nsp.on("connection", (socket) => {
+    // 任何平板刚打开选号页即可先收到实时平板占用锁表
+    socket.emit("server:tablet_locks", getTabletLocks());
+
+    socket.on("tablet:watch_locks", (_payload: unknown, ack?: Ack) => {
+      const locks = getTabletLocks();
+      ack?.({ ok: true, tabletLocks: locks });
+      socket.emit("server:tablet_locks", locks);
+    });
+
     socket.on("teacher:join", (_payload: unknown, ack?: Ack) => {
       socket.join("teachers");
-      const res = { ok: true, lesson: store.getLesson(), onlineTablets: getOnlineMap(), demoState: store.getDemoState() };
+      const res = {
+        ok: true,
+        lesson: store.getLesson(),
+        onlineTablets: getOnlineMap(),
+        tabletLocks: getTabletLocks(),
+        demoState: store.getDemoState()
+      };
       ack?.(res);
-      socket.emit("server:lesson_state", { lesson: res.lesson, onlineTablets: res.onlineTablets });
+      socket.emit("server:lesson_state", {
+        lesson: res.lesson,
+        onlineTablets: res.onlineTablets,
+        tabletLocks: res.tabletLocks
+      });
     });
 
     socket.on("screen:join", (_payload: unknown, ack?: Ack) => {
       socket.join("teachers");
-      const res = { ok: true, lesson: store.getLesson(), onlineTablets: getOnlineMap(), demoState: store.getDemoState() };
+      const res = {
+        ok: true,
+        lesson: store.getLesson(),
+        onlineTablets: getOnlineMap(),
+        tabletLocks: getTabletLocks(),
+        demoState: store.getDemoState()
+      };
       ack?.(res);
-      socket.emit("server:lesson_state", { lesson: res.lesson, onlineTablets: res.onlineTablets });
+      socket.emit("server:lesson_state", {
+        lesson: res.lesson,
+        onlineTablets: res.onlineTablets,
+        tabletLocks: res.tabletLocks
+      });
       if (res.demoState) socket.emit("server:demo_state", res.demoState);
     });
 
@@ -470,7 +585,7 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
 
     socket.on("teacher:set_review_focus", (payload: { focus: { gameNo: GameNo; tablet: number } | null }, ack?: Ack) => {
       store.setReviewFocus(payload?.focus ?? null);
-      broadcastTeachers();
+      broadcastTeachersNow();
       ack?.({ ok: true, lesson: store.getLesson() });
     });
 
@@ -480,6 +595,16 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       ack?.({ ok: true, lesson: store.getLesson() });
     });
 
+    socket.on("teacher:release_tablet", (payload: { tablet: number }, ack?: Ack) => {
+      const tablet = Number(payload?.tablet);
+      if (Number.isInteger(tablet) && tablet >= 1) {
+        forceReleaseTablet(tablet, "老师已重置此平板绑定，请重新选择平板编号");
+        broadcastTeachersNow();
+        broadcastLocks();
+      }
+      ack?.({ ok: true, lesson: store.getLesson(), tabletLocks: getTabletLocks() });
+    });
+
     socket.on("teacher:match_action", (payload: { tablet: number; action: TeacherMatchAction | KidAction }, ack?: Ack) => {
       const tablet = Number(payload?.tablet);
       if (!Number.isInteger(tablet) || !payload?.action) {
@@ -487,30 +612,62 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       }
       const res = store.applyMatchAction(tablet, payload.action, "teacher");
       if (!res.ok) return ack?.(res);
-      broadcastTablet(tablet);
-      broadcastTeachers();
+      broadcastAllTablets();
+      broadcastTeachersNow();
       ack?.({ ok: true, lesson: store.getLesson() });
     });
 
-    // --- Tablet events ---
-    socket.on("tablet:join", (payload: { tablet: number }, ack?: Ack) => {
+    // --- Tablet events (含物理设备独占防撞锁) ---
+    socket.on("tablet:join", (payload: { tablet: number; deviceId?: string; force?: boolean }, ack?: Ack) => {
       const tablet = Number(payload?.tablet);
       if (!Number.isInteger(tablet) || tablet < 1 || tablet > 12) {
         return ack?.({ ok: false, error: "请选择 1–8 号平板" });
       }
+      const incomingDeviceId = String(payload?.deviceId || `sock_${socket.id}`).slice(0, 64);
+      const existing = tabletLeases.get(tablet);
+
+      // 如果该平板号已被另一台在线物理设备持有，默认拒绝，彻底杜绝两台平板同选1号互撞！
+      if (existing && existing.sockets.size > 0 && existing.deviceId !== incomingDeviceId) {
+        if (!payload?.force) {
+          const locks = getTabletLocks();
+          return ack?.({
+            ok: false,
+            code: "TABLET_OCCUPIED",
+            error: `${tablet}号平板正在被另一台设备使用，请选择其他平板号！`,
+            tabletLocks: locks
+          });
+        }
+        // 老师长按强制接管：将旧平板优雅踢回选号页
+        forceReleaseTablet(tablet, `另一台平板已接管 ${tablet} 号平板，请重新选择编号`);
+      }
+
       leaveCurrentTablet(socket);
       socket.data.tablet = tablet;
+      socket.data.deviceId = incomingDeviceId;
       socket.join(`tablet:${tablet}`);
-      let set = tabletSockets.get(tablet);
-      if (!set) {
-        set = new Set();
-        tabletSockets.set(tablet, set);
+
+      let lease = tabletLeases.get(tablet);
+      if (!lease) {
+        lease = { deviceId: incomingDeviceId, sockets: new Set(), updatedAt: Date.now() };
+        tabletLeases.set(tablet, lease);
+      } else {
+        lease.deviceId = incomingDeviceId;
+        lease.updatedAt = Date.now();
       }
-      set.add(socket.id);
+      lease.sockets.add(socket.id);
+
       const view = store.getTabletView(tablet);
-      ack?.({ ok: true, view });
+      ack?.({ ok: true, view, tabletLocks: getTabletLocks() });
       socket.emit("server:tablet_view", view);
+      broadcastLocks();
       broadcastTeachers();
+    });
+
+    socket.on("tablet:leave", (_payload: unknown, ack?: Ack) => {
+      leaveCurrentTablet(socket);
+      broadcastLocks();
+      broadcastTeachers();
+      ack?.({ ok: true, tabletLocks: getTabletLocks() });
     });
 
     socket.on("tablet:sync", (payload: { tablet?: number }, ack?: Ack) => {
@@ -531,7 +688,6 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
       if (!res.ok) {
         return ack?.({ ok: false, error: res.error, view });
       }
-      // If kid was picked/unpicked during game1, other tablets need updated availability
       if (payload.action.type === "pick_kid" || payload.action.type === "unpick_kid") {
         broadcastAllTablets();
       } else {
@@ -544,7 +700,10 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     socket.on("disconnect", () => {
       const had = socket.data.tablet != null;
       leaveCurrentTablet(socket);
-      if (had) broadcastTeachers();
+      if (had) {
+        broadcastLocks();
+        broadcastTeachers();
+      }
     });
   });
 

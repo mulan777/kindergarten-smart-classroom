@@ -1,6 +1,6 @@
 /**
- * 语音提示词典：服务端预生成对应 mp3 放到 /territory/audio/<key>.mp3，
- * 前端按 key 顺序播放，不依赖安卓平板自带的 TTS 引擎。
+ * 语音提示词典：服务端已预生成固定 mp3 存放在 /territory/audio/<key>.mp3，
+ * 其余新增温和提示亦可通过 /territory/tts 动态缓存生成。
  */
 
 export const VOICE_PROMPTS: Record<string, string> = {
@@ -9,9 +9,6 @@ export const VOICE_PROMPTS: Record<string, string> = {
   wait_teacher: "请看大屏幕，听老师讲规则哦。",
   pick_kid: "请点一点自己的动物头像，找到自己吧！",
   confirm_kid: "抽签好啦！请新搭档点一点自己的头像确认哦。",
-  pick_role: "你们商量一下，谁当派派，谁当麦麦？",
-  pick_color: "请选一种你喜欢的插钉颜色吧！",
-  pick_first: "商量一下，谁先开始呢？",
   conflict: "你们选一样啦，商量一下吧！",
 
   // 角色与颜色
@@ -20,29 +17,12 @@ export const VOICE_PROMPTS: Record<string, string> = {
   color_red: "红色",
   color_yellow: "黄色",
 
-  // 掷骰与转盘
-  turn_dice: "轮到你啦，点一点骰子吧！",
-  turn_spinner: "轮到你啦，转一转大转盘吧！",
+  // 掷骰与转盘（仅播报点数，不替孩子做主、不锁先后）
   rolled_prefix: "掷出了",
   spun_prefix: "转到了",
-  take_hint: "请拿一样多的插钉放到木棍旁边，拿好点对勾！",
-  take_left_hint: "盘子里剩下的插钉不够啦，把剩下的全拿出来吧！",
-  take_ok: "拿对啦，真棒！",
-  take_wrong: "和上面的数字一样多吗？请好朋友帮你数一数吧！",
-
-  // 一一对应比较
-  judge_start: "都拿好啦！比一比，谁的插钉多？请各自点一点吧！",
-  judge_right: "太棒啦，你们都比对啦！",
-  judge_wrong: "再仔细看一看，一个对一个连起来，谁有多出来的呢？",
-  judge_reveal: "看发光的地方，多出来的一方把插钉插进地盘吧！",
-  tie: "一样多！谁都不插，再来一次吧！",
-  plant_hint: "多的一方，把木棍旁的插钉插进自己的地盘里吧！",
-  plant_done: "插好啦，下一回合！",
 
   // 结束比地盘
   final_start: "插钉用完啦！比一比，谁占的地盘大？",
-  final_right: "真厉害，比对啦！",
-  final_wrong: "一列对一列看一看，哪边占的格子更多呢？",
   final_done: "这局玩完啦，合作得真棒！",
 
   // 抽签与环节切换

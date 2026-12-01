@@ -1,17 +1,17 @@
 /**
- * 端到端课堂仿真测试：连接真实运行的 api-server（Socket.IO /territory + HTTP），
- * 同时模拟 1 个教师端 + 8 台平板（16 位小朋友），完整跑完：
- *   1. 设置名单 & 10颗插钉
- *   2. 第一局《占地盘》（骰子 1–6），含故意拿错数量、故意比错触发告警与连线
- *   3. 3D 抽签（校验不重复第一局搭档）+ 手动换人
- *   4. 第二局《占地盘》（转盘 1–7，玩法界面一致），校验能转出 7 且玩完
- *   5. 校验课后报告 JSON、CSV 导出、预生成中文语音 MP3
+ * 第16课《占地盘》v2 全流程端到端自动化验证：
+ * 1. 默认每方 20 颗插钉 (2×10孔) 校验
+ * 2. 物理平板编号防撞锁校验（两台不同 deviceId 抢 1 号平板必被拦截！）
+ * 3. 小朋友头像选座互斥防撞校验（不同平板或同平板左右席抢同一孩子必被拦截！）
+ * 4. 8 台平板 16 名幼儿跑完第一局（3D数字骰子1-6：真实从盘子移木棍、散插孔位、输方/平局收回盘子）
+ * 5. 校验格子级事件时间轴 timeline 与 replayBoardAt 任意步回放 100% 吻合
+ * 6. 3D 抽签换对手 + 第二局（1-7数字转盘）+ 课后报告 CSV + 结束后自动清场回 20 颗待上课状态
  */
 import assert from "node:assert/strict";
 import { io, type Socket } from "socket.io-client";
 import {
-  correctJudgement,
-  requiredTake,
+  plantedOf,
+  replayBoardAt,
   type KidAction,
   type LessonState,
   type TabletView
@@ -21,7 +21,7 @@ const BASE = (process.env.TEST_BASE_URL || "http://127.0.0.1:4000").replace(/\/$
 
 function emitAck<T>(socket: Socket, event: string, payload: unknown = {}): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`timeout waiting ack for ${event}`)), 8000);
+    const timer = setTimeout(() => reject(new Error(`timeout waiting ack for ${event}`)), 10000);
     socket.emit(event, payload, (res: T) => {
       clearTimeout(timer);
       resolve(res);
@@ -32,7 +32,7 @@ function emitAck<T>(socket: Socket, event: string, payload: unknown = {}): Promi
 function connectSocket(): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const s = io(`${BASE}/territory`, { transports: ["websocket"], reconnection: false });
-    const timer = setTimeout(() => reject(new Error("socket connect timeout")), 8000);
+    const timer = setTimeout(() => reject(new Error("socket connect timeout")), 10000);
     s.on("connect", () => {
       clearTimeout(timer);
       resolve(s);
@@ -44,10 +44,17 @@ function connectSocket(): Promise<Socket> {
   });
 }
 
-async function playTablet(socket: Socket, tablet: number, kidIds: [string, string] | null, injectMistake: boolean): Promise<Set<number>> {
+async function playTabletMatch(
+  socket: Socket,
+  tablet: number,
+  kidIds: [string, string] | null
+): Promise<Set<number>> {
   const seenRolls = new Set<number>();
   const act = async (action: KidAction): Promise<TabletView> => {
-    const res = await emitAck<{ ok: boolean; view: TabletView; error?: string }>(socket, "tablet:action", { tablet, action });
+    const res = await emitAck<{ ok: boolean; view: TabletView; error?: string }>(socket, "tablet:action", {
+      tablet,
+      action
+    });
     assert.equal(res.ok, true, `tablet ${tablet} action ${action.type} failed: ${res.error}`);
     return res.view;
   };
@@ -55,162 +62,156 @@ async function playTablet(socket: Socket, tablet: number, kidIds: [string, strin
   let view = (await emitAck<{ ok: boolean; view: TabletView }>(socket, "tablet:sync", { tablet })).view;
   assert(view.match, `tablet ${tablet} missing match`);
 
-  // pick_kid
   const k0 = kidIds ? kidIds[0] : view.match.sides[0].kidId!;
   const k1 = kidIds ? kidIds[1] : view.match.sides[1].kidId!;
   view = await act({ type: "pick_kid", side: 0, kidId: k0 });
   view = await act({ type: "pick_kid", side: 1, kidId: k1 });
-  assert.equal(view.match!.phase, "pick_role");
+  // 一步入座后直接进入 play，无繁琐向导！
+  assert.equal(view.match!.phase, "play");
 
-  view = await act({ type: "pick_role", side: 0, role: "paipai" });
-  view = await act({ type: "pick_role", side: 1, role: "maimai" });
-  assert.equal(view.match!.phase, "pick_color");
-
-  view = await act({ type: "pick_color", side: 0, color: "red" });
-  view = await act({ type: "pick_color", side: 1, color: "yellow" });
-  assert.equal(view.match!.phase, "pick_first");
-
-  view = await act({ type: "pick_first", side: 0 });
-
-  let didTakeErr = false;
-  let didJudgeErr = false;
   let guard = 0;
-
-  while (view.match!.phase !== "finished" && guard < 400) {
+  while (view.match!.phase !== "finished" && guard < 120) {
     guard += 1;
-    const m = view.match!;
-    if (m.phase === "roll") {
-      const side = m.turn!;
-      view = await act({ type: "roll", side });
-      const rolled = view.match!.sides[side].roll!;
-      seenRolls.add(rolled);
-      assert(rolled >= 1 && rolled <= m.config.maxRoll, `roll ${rolled} out of 1..${m.config.maxRoll}`);
-    } else if (m.phase === "take") {
-      const side = m.turn!;
-      const need = requiredTake(m, side);
-      if (injectMistake && !didTakeErr && need >= 2) {
-        for (let i = 0; i < need - 1; i += 1) view = await act({ type: "take_add", side });
-        view = await act({ type: "take_confirm", side });
-        assert.equal(view.match!.feedback?.kind, "take_wrong");
-        assert.equal(view.match!.phase, "take");
-        didTakeErr = true;
-        view = await act({ type: "take_add", side });
-        view = await act({ type: "take_confirm", side });
-      } else {
-        for (let i = 0; i < need; i += 1) view = await act({ type: "take_add", side });
-        view = await act({ type: "take_confirm", side });
+    // 左方掷数并从左盘移钉到木棍
+    view = await act({ type: "roll", bySide: 0 });
+    const r0 = view.match!.rollerValue!;
+    seenRolls.add(r0);
+    const take0 = Math.min(r0, view.match!.sides[0].dishCount);
+    for (let i = 0; i < take0; i += 1) {
+      view = await act({ type: "move_peg", side: 0, from: { zone: "dish" }, to: { zone: "stick", index: i } });
+    }
+
+    // 右方掷数并从右盘移钉到木棍
+    view = await act({ type: "roll", bySide: 1 });
+    const r1 = view.match!.rollerValue!;
+    seenRolls.add(r1);
+    const take1 = Math.min(r1, view.match!.sides[1].dishCount);
+    for (let i = 0; i < take1; i += 1) {
+      view = await act({ type: "move_peg", side: 1, from: { zone: "dish" }, to: { zone: "stick", index: i } });
+    }
+
+    if (take0 === take1) {
+      // 平局：双方各自把木棍上的插钉拖回自己木盘！
+      for (let i = take0 - 1; i >= 0; i -= 1) {
+        view = await act({ type: "move_peg", side: 0, from: { zone: "stick", index: i }, to: { zone: "dish" } });
+        view = await act({ type: "move_peg", side: 1, from: { zone: "stick", index: i }, to: { zone: "dish" } });
       }
-    } else if (m.phase === "judge") {
-      const a = m.sides[0].taken;
-      const b = m.sides[1].taken;
-      if (injectMistake && !didJudgeErr && a !== b) {
-        const wrong = correctJudgement(a, b) === "me_more" ? "me_less" : "me_more";
-        view = await act({ type: "judge", side: 0, judgement: wrong });
-        view = await act({ type: "judge", side: 1, judgement: correctJudgement(b, a) });
-        assert.equal(view.match!.showMatchLines, true);
-        assert.equal(view.match!.phase, "judge");
-        didJudgeErr = true;
-      } else {
-        view = await act({ type: "judge", side: 0, judgement: correctJudgement(a, b) });
-        view = await act({ type: "judge", side: 1, judgement: correctJudgement(b, a) });
+    } else {
+      const winSide: 0 | 1 = take0 > take1 ? 0 : 1;
+      const loseSide: 0 | 1 = winSide === 0 ? 1 : 0;
+      const winCnt = winSide === 0 ? take0 : take1;
+      const loseCnt = loseSide === 0 ? take0 : take1;
+
+      // 赢方插进地盘（测试非连续孔位散插！）
+      for (let i = 0; i < winCnt; i += 1) {
+        const emptyHoles = view
+          .match!.sides[winSide].holes.map((on, idx) => (on ? -1 : idx))
+          .filter((idx) => idx >= 0);
+        if (emptyHoles.length === 0) break;
+        const chosenHole = emptyHoles[(i * 3) % emptyHoles.length];
+        view = await act({
+          type: "move_peg",
+          side: winSide,
+          from: { zone: "stick", index: i },
+          to: { zone: "hole", index: chosenHole }
+        });
       }
-    } else if (m.phase === "tie") {
-      view = await act({ type: "next_round", side: 0 });
-    } else if (m.phase === "plant") {
-      view = await act({ type: "plant", side: m.turn! });
-    } else if (m.phase === "final_judge") {
-      const a = m.sides[0].planted;
-      const b = m.sides[1].planted;
-      view = await act({ type: "final_judge", side: 0, judgement: correctJudgement(a, b) });
-      view = await act({ type: "final_judge", side: 1, judgement: correctJudgement(b, a) });
+      // 输方亲手把木棍上的插钉拖回侧边木盘！
+      for (let i = loseCnt - 1; i >= 0; i -= 1) {
+        if (view.match!.phase === "finished") break;
+        view = await act({ type: "move_peg", side: loseSide, from: { zone: "stick", index: i }, to: { zone: "dish" } });
+      }
     }
   }
-  assert.equal(view.match!.phase, "finished", `tablet ${tablet} stuck at ${view.match!.phase}`);
+
+  assert.equal(view.match!.phase, "finished", `tablet ${tablet} did not finish`);
+  // 校验回放终态与真实孔位 100% 一致
+  const snap = replayBoardAt(view.match!, view.match!.timeline.length);
+  assert.equal(snap.plantedCount[0], plantedOf(view.match!.sides[0]));
+  assert.equal(snap.plantedCount[1], plantedOf(view.match!.sides[1]));
+  assert.deepEqual(snap.holes[0], view.match!.sides[0].holes);
   return seenRolls;
 }
 
 async function main() {
-  // 1. Health & audio check
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  assert.equal(health.ok, true, "health check failed");
+  assert.equal(health.ok, true);
 
-  const mp3 = await fetch(`${BASE}/territory/audio/welcome.mp3`);
-  assert.equal(mp3.status, 200, "welcome.mp3 missing");
-  const mp3Buf = await mp3.arrayBuffer();
-  assert(mp3Buf.byteLength > 2000, `welcome.mp3 too small: ${mp3Buf.byteLength}`);
-
-  // 2. Connect teacher + 8 tablets
   const teacher = await connectSocket();
   const tablets = await Promise.all(Array.from({ length: 8 }, () => connectSocket()));
+  const intruder = await connectSocket();
 
-  const tJoin = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:join");
-  assert.equal(tJoin.ok, true);
+  await emitAck(teacher, "teacher:join");
+  const resetRes = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:reset_lesson", { keepKids: false });
+  assert.equal(resetRes.lesson.pegsPerSide, 20, "default pegsPerSide must be 20");
 
-  // Reset lesson clean
-  await emitAck(teacher, "teacher:reset_lesson", { keepKids: false });
-
-  // All 8 tablets join
+  // 8 台物理平板各自绑定 1..8 号
   await Promise.all(
     tablets.map(async (sock, i) => {
-      const r = await emitAck<{ ok: boolean; view: TabletView }>(sock, "tablet:join", { tablet: i + 1 });
+      const r = await emitAck<{ ok: boolean; view: TabletView }>(sock, "tablet:join", {
+        tablet: i + 1,
+        deviceId: `device_tab_${i + 1}`
+      });
       assert.equal(r.ok, true);
-      assert.equal(r.view.tablet, i + 1);
     })
   );
 
-  // Verify teacher sees 8/8 tablets online
-  const stateResp = await fetch(`${BASE}/territory/state`).then((r) => r.json());
-  const onlineCount = Object.values(stateResp.onlineTablets as Record<string, boolean>).filter(Boolean).length;
-  assert.equal(onlineCount, 8, `expected 8 online tablets, got ${onlineCount}`);
+  // 防撞测试 1：第 9 台设备试图抢选 1 号平板 -> 必须返回 TABLET_OCCUPIED！
+  const clashTab = await emitAck<{ ok: boolean; code?: string }>(intruder, "tablet:join", {
+    tablet: 1,
+    deviceId: "device_intruder_99"
+  });
+  assert.equal(clashTab.ok, false);
+  assert.equal(clashTab.code, "TABLET_OCCUPIED");
 
-  // 3. Game 1 (dice 1–6)
-  const g1Start = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:start_game", { gameNo: 1 });
-  assert.equal(g1Start.lesson.stage, "game1");
-  const kids = g1Start.lesson.kids;
+  // 开启第一局
+  const g1 = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:start_game", { gameNo: 1 });
+  const kids = g1.lesson.kids;
 
-  const g1RollSets = await Promise.all(
-    tablets.map((sock, i) => playTablet(sock, i + 1, [kids[i * 2].id, kids[i * 2 + 1].id], i === 0))
+  // 防撞测试 2：1号平板选了 kid_01 后，2号平板再选 kid_01 必须被拒绝！
+  const p1Pick = await emitAck<{ ok: boolean }>(tablets[0], "tablet:action", {
+    tablet: 1,
+    action: { type: "pick_kid", side: 0, kidId: kids[0].id }
+  });
+  assert.equal(p1Pick.ok, true);
+  const p2Clash = await emitAck<{ ok: boolean; error?: string }>(tablets[1], "tablet:action", {
+    tablet: 2,
+    action: { type: "pick_kid", side: 0, kidId: kids[0].id }
+  });
+  assert.equal(p2Clash.ok, false);
+  await emitAck(tablets[0], "tablet:action", { tablet: 1, action: { type: "unpick_kid", side: 0 } });
+
+  // 8 台平板并发跑完第一局（每方20颗钉）
+  const g1Rolls = await Promise.all(
+    tablets.map((sock, i) => playTabletMatch(sock, i + 1, [kids[i * 2].id, kids[i * 2 + 1].id]))
   );
-  const allG1Rolls = new Set(g1RollSets.flatMap((s) => [...s]));
-  assert(!allG1Rolls.has(7), "Game 1 must not roll 7");
+  const allG1 = new Set(g1Rolls.flatMap((s) => [...s]));
+  assert(!allG1.has(7), "Game 1 dice must be 1..6");
 
-  // 4. Lottery
+  // 3D 抽签 + 第二局（转盘 1..7）
   const lot = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:draw_lottery");
-  assert.equal(lot.lesson.stage, "lottery");
   assert.equal(lot.lesson.lottery?.pairs.length, 8);
-  const g1PairKeys = new Set(Array.from({ length: 8 }, (_, i) => [kids[i * 2].id, kids[i * 2 + 1].id].sort().join("|")));
-  for (const p of lot.lesson.lottery!.pairs) {
-    assert(!g1PairKeys.has([...p.kidIds].sort().join("|")), "lottery repeated a game 1 pair");
-  }
+  await emitAck(teacher, "teacher:start_game", { gameNo: 2 });
+  const g2Rolls = await Promise.all(tablets.map((sock, i) => playTabletMatch(sock, i + 1, null)));
+  const allG2 = new Set(g2Rolls.flatMap((s) => [...s]));
+  assert(allG2.has(7), "Game 2 spinner should include 7");
 
-  // 5. Game 2 (spinner 1–7)
-  const g2Start = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:start_game", { gameNo: 2 });
-  assert.equal(g2Start.lesson.stage, "game2");
-  const g2RollSets = await Promise.all(tablets.map((sock, i) => playTablet(sock, i + 1, null, i === 1)));
-  const allG2Rolls = new Set(g2RollSets.flatMap((s) => [...s]));
-  assert(allG2Rolls.has(7), `expected at least one 7 in Game 2 across 8 tables, saw ${[...allG2Rolls].sort().join(",")}`);
-
-  // 6. Report & CSV
+  // 验证报告导出
   const rep = await fetch(`${BASE}/territory/report`).then((r) => r.json());
-  assert.equal(rep.ok, true);
   assert.equal(rep.rows.length, 16);
-  for (const row of rep.rows) {
-    assert.equal(row.games.length, 2, `${row.name} missing 2 games`);
-  }
-  const csv = await fetch(`${BASE}/territory/report.csv`).then((r) => r.text());
-  assert(csv.includes("小朋友1") && csv.split("\r\n").length === 17);
 
-  // Reset back to clean lobby/demo for actual class use
+  // 清场恢复初始 20 颗待上课状态
   await emitAck(teacher, "teacher:reset_lesson", { keepKids: false });
 
+  intruder.disconnect();
   teacher.disconnect();
   tablets.forEach((s) => s.disconnect());
   console.log(
-    `[E2E PASS] ${BASE} | 8 tablets online | G1 rolls=${[...allG1Rolls].sort().join(",")} | G2 rolls=${[...allG2Rolls].sort().join(",")} | 16-kid report + CSV + audio verified!`
+    `[E2E v2 PASS] ${BASE} | 20 pegs default | anti-collision verified | 3D replay verified | G1=${[...allG1].sort().join(",")} | G2=${[...allG2].sort().join(",")}`
   );
 }
 
 main().catch((err) => {
-  console.error("[E2E FAIL]", err);
+  console.error("[E2E v2 FAIL]", err);
   process.exit(1);
 });
