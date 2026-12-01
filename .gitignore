@@ -19,4 +19,6 @@ docker-compose.yml.orig
 *.bak
 *.bak-*
 apps/api-server/data/lesson-state.json
+apps/api-server/data/territory-lesson.json
+apps/api-server/data/tts-cache/
 apps/api-server/data/*.tmp

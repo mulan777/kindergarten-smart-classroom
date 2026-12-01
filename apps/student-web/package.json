@@ -13,6 +13,7 @@
     "@smart-classroom/game-engine": "file:../../packages/game-engine",
     "@smart-classroom/game-renderer": "file:../../packages/game-renderer",
     "@smart-classroom/shared-types": "file:../../packages/shared-types",
+    "@smart-classroom/territory-core": "file:../../packages/territory-core",
     "@vitejs/plugin-react": "^4.3.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

@@ -7,6 +7,7 @@ import { replayEvents } from "@smart-classroom/game-engine";
 import { LessonStore, type QueuedActivity } from "./lesson-store";
 import { findSessionTeacher, initSchema, saveLessonRecord } from "./db";
 import { createHttpApi } from "./http-api";
+import { mountTerritory } from "./territory";
 import type { ActivityConfig, OperationEvent, SeatInfo, StudentGameState } from "@smart-classroom/shared-types";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -52,6 +53,11 @@ app.use((request, response, next) => {
 });
 
 app.use(createHttpApi());
+
+mountTerritory(app, io, {
+  dataDir: path.resolve(__dirname, "../data"),
+  audioDir: path.resolve(__dirname, "../assets/audio")
+});
 
 app.get("/health", (_request, response) => {
   response.json({ ok: true, service: "smart-classroom-api", uptime: process.uptime() });
@@ -563,13 +569,13 @@ function isAllowedOrigin(origin: string | undefined) {
     return true;
   }
 
-  if (clientOrigins.includes(origin)) {
+  if (clientOrigins.includes("*") || clientOrigins.includes(origin)) {
     return true;
   }
 
   try {
     const url = new URL(origin);
-    return ["localhost", "127.0.0.1"].includes(url.hostname) && ["5173", "5174"].includes(url.port);
+    return ["localhost", "127.0.0.1"].includes(url.hostname) && ["5173", "5174", "4173", "4174"].includes(url.port);
   } catch {
     return false;
   }

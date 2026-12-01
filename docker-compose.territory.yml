@@ -1,0 +1,54 @@
+# 第16课《占地盘》轻量生产编排（单机部署，含自动 HTTPS）
+# 不包含 PostgreSQL / Redis，状态与事件直接持久化到 ./apps/api-server/data
+
+services:
+  api-server:
+    build:
+      context: .
+      dockerfile: apps/api-server/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      CLIENT_ORIGIN: "*"
+    volumes:
+      - ./apps/api-server/data:/app/apps/api-server/data
+    restart: unless-stopped
+
+  teacher-web:
+    build:
+      context: .
+      dockerfile: apps/teacher-web/Dockerfile
+      args:
+        VITE_API_URL: ""
+    depends_on:
+      - api-server
+    restart: unless-stopped
+
+  student-web:
+    build:
+      context: .
+      dockerfile: apps/student-web/Dockerfile
+      args:
+        VITE_API_URL: ""
+    depends_on:
+      - api-server
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - api-server
+      - teacher-web
+      - student-web
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:

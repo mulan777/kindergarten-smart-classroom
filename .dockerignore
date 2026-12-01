@@ -39,7 +39,9 @@ docker-compose.yml.orig
 docker-compose.override.yml
 
 # Test data we don't need in image
-apps/api-server/data/operation-events.jsonl
+apps/api-server/data/*.jsonl
+apps/api-server/data/*.json
+apps/api-server/data/tts-cache
 
 # Misc
 .playwright-cli

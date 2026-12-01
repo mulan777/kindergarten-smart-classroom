@@ -16,6 +16,7 @@
     "@prisma/client": "^6.4.1",
     "@smart-classroom/game-engine": "file:../../packages/game-engine",
     "@smart-classroom/shared-types": "file:../../packages/shared-types",
+    "@smart-classroom/territory-core": "file:../../packages/territory-core",
     "express": "^4.21.2",
     "pg": "^8.23.1",
     "socket.io": "^4.8.1"

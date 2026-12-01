@@ -23,6 +23,9 @@
       ],
       "@smart-classroom/game-renderer": [
         "packages/game-renderer/src/index.tsx"
+      ],
+      "@smart-classroom/territory-core": [
+        "packages/territory-core/src/index.ts"
       ]
     }
   }
