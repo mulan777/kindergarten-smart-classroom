@@ -3,6 +3,7 @@ import {
   DEFAULT_PEGS_PER_SIDE,
   applyTimerAction,
   checkInLotterySeat,
+  clearAllRecords,
   createLesson,
   drawLottery,
   kidIdsOnOtherTablets,
@@ -78,4 +79,13 @@ lesson = startGame(lesson, 2, tick(), true);
 assert.equal(lesson.matches[1].phase, "play");
 assert.equal(lesson.timer.status, "running");
 
-console.log("territory-core v3 selftest passed!");
+lesson.kids[0].name = "自定义乐乐";
+const cleared = clearAllRecords(lesson, tick());
+assert.equal(Object.keys(cleared.matches).length, 0);
+assert.equal(cleared.archive.game1.length, 0);
+assert.equal(cleared.archive.game2.length, 0);
+assert.equal(cleared.lottery, null);
+assert.equal(cleared.kids[0].name, "自定义乐乐");
+assert.equal(cleared.pegsPerSide, 20);
+
+console.log("territory-core v4 selftest passed!");

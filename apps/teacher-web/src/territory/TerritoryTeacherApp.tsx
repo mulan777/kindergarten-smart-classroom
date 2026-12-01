@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import {
   applyTimerAction,
+  clearAllRecords as localClearAllRecords,
   createLesson,
   startGame as localStartGame,
   type GameNo,
@@ -206,6 +207,17 @@ export default function TerritoryTeacherApp() {
     emit("teacher:start_game", { gameNo, autoStartTimer });
   }
 
+  function handleClearRecords() {
+    teacherSound.unlock();
+    pendingStageUntilRef.current = Date.now() + 2500;
+    setLesson((prev) => {
+      const next = localClearAllRecords(prev, Date.now());
+      setUiStage(next.stage);
+      return next;
+    });
+    emit("teacher:clear_records");
+  }
+
   function toggleMute() {
     const next = !muted;
     setMuted(next);
@@ -309,6 +321,7 @@ export default function TerritoryTeacherApp() {
               setLesson((prev) => ({ ...prev, reviewFocus: focus }));
               emit("teacher:set_review_focus", { focus });
             }}
+            onClearRecords={handleClearRecords}
             onNextStage={() => goStage("lottery")}
             nextStageLabel="去 3D 抽签挑战 7 以内 🎡 →"
             readOnly={isScreenMode}
@@ -347,6 +360,7 @@ export default function TerritoryTeacherApp() {
               setLesson((prev) => ({ ...prev, reviewFocus: focus }));
               emit("teacher:set_review_focus", { focus });
             }}
+            onClearRecords={handleClearRecords}
             onNextStage={() => goStage("finale")}
             nextStageLabel="进入总结升华 🌈 →"
             readOnly={isScreenMode}
@@ -369,6 +383,7 @@ export default function TerritoryTeacherApp() {
             }));
             emit("teacher:update_settings", patch);
           }}
+          onClearRecords={handleClearRecords}
           onReset={(keepKids) => {
             setUiStage("intro");
             emit("teacher:reset_lesson", { keepKids });

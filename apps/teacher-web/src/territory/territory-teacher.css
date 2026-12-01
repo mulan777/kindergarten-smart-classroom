@@ -1542,3 +1542,283 @@ body,
   font-size: 15px;
   color: #78350f;
 }
+
+/* === v4 网页原生无边框全屏开场动效舞台（零黑边、零视频框、零顶部文字赘述） === */
+.th-motion-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #1f3318;
+  cursor: pointer;
+  user-select: none;
+}
+
+.th-motion-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center center;
+  opacity: 0;
+  transition: opacity 1.05s cubic-bezier(0.4, 0, 0.2, 1);
+  transform: translate3d(0, 0, 0) scale(1.08);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.th-motion-layer.is-active {
+  opacity: 1;
+}
+
+.th-motion-fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.th-motion-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.18);
+  z-index: 8;
+  pointer-events: none;
+}
+
+.th-motion-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #fde047 0%, #fb923c 55%, #22c55e 100%);
+  transition: width 0.35s ease-out;
+}
+
+@keyframes thOrbFloat {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32), 0 0 0 8px rgba(255, 248, 220, 0.26);
+  }
+  50% {
+    transform: translate(-50%, -54%) scale(1.045);
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.36), 0 0 0 14px rgba(255, 248, 220, 0.38);
+  }
+}
+
+.th-motion-play-orb {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  transform: translate(-50%, -50%);
+  z-index: 10;
+  border: 3.5px solid rgba(255, 251, 235, 0.95);
+  border-radius: 999px;
+  padding: 16px 34px 16px 26px;
+  background: linear-gradient(180deg, rgba(255, 152, 46, 0.95) 0%, rgba(234, 88, 12, 0.95) 100%);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  cursor: pointer;
+  animation: thOrbFloat 2.6s ease-in-out infinite;
+}
+
+.th-motion-play-orb.paused {
+  background: linear-gradient(180deg, rgba(34, 197, 94, 0.95) 0%, rgba(21, 128, 61, 0.95) 100%);
+}
+
+.th-motion-play-orb .orb-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #fffbeb;
+  color: #ea580c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  padding-left: 3px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.16);
+}
+
+.th-motion-play-orb.paused .orb-icon {
+  color: #15803d;
+}
+
+.th-motion-play-orb .orb-label {
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+@keyframes thEndPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 16px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.th-motion-end-cta {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(255, 253, 245, 0.92);
+  border: 3px solid #f59e0b;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  animation: thEndPop 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.th-motion-pill-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 12px 26px;
+  font-size: 18px;
+  font-weight: 900;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.th-motion-pill-btn.secondary {
+  background: #fef3c7;
+  color: #92400e;
+  border: 2px solid #f59e0b;
+}
+
+.th-motion-pill-btn.primary {
+  background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(21, 128, 61, 0.35);
+}
+
+.th-motion-dock {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  transition: opacity 0.3s ease;
+}
+
+.th-motion-dock.dimmed {
+  opacity: 0.32;
+}
+
+.th-motion-dock:hover {
+  opacity: 1;
+}
+
+.th-motion-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+}
+
+.th-motion-dots .m-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0;
+}
+
+.th-motion-dots .m-dot.active {
+  background: #f59e0b;
+  border-color: #fef08a;
+  color: #fff;
+}
+
+.th-motion-dock .m-ctrl {
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.th-motion-dock .m-ctrl.go {
+  background: rgba(34, 197, 94, 0.88);
+  border-color: #86efac;
+}
+
+/* === 管理端：一键清除所有记录卡片样式 === */
+.th-clear-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  background: #fff8f6;
+  border: 2px solid #fca5a5;
+  border-radius: 16px;
+  padding: 12px 16px;
+}
+
+.th-clear-desc strong {
+  display: block;
+  font-size: 15px;
+  color: #991b1b;
+  margin-bottom: 3px;
+}
+
+.th-clear-desc p {
+  margin: 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.th-btn-clear-records {
+  border: 2px solid #dc2626;
+  background: linear-gradient(180deg, #ef4444 0%, #dc2626 100%);
+  color: #ffffff;
+  border-radius: 12px;
+  padding: 9px 18px;
+  font-size: 14px;
+  font-weight: 900;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.22);
+}
+
+.th-clear-toast {
+  margin-top: 8px;
+  background: #dcfce7;
+  border: 2px solid #22c55e;
+  color: #166534;
+  border-radius: 12px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 800;
+}

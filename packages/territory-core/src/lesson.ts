@@ -378,6 +378,19 @@ export function touch(lesson: LessonState, now: number): LessonState {
   return lesson;
 }
 
+/** 一键清空所有测试/历史对局、回放与抽签记录（保留小朋友名单与每方插钉颗数配置） */
+export function clearAllRecords(lesson: LessonState, now: number): LessonState {
+  const next = createLesson(now, structuredClone(lesson.kids));
+  next.pegsPerSide = lesson.pegsPerSide;
+  next.tabletCount = lesson.tabletCount;
+  next.timer = createTimer(now, lesson.timer?.durationSec || DEFAULT_TIMER_SEC);
+  if (lesson.stage === "review1" || lesson.stage === "review2" || lesson.stage === "demo") {
+    next.stage = lesson.stage;
+  }
+  next.version = lesson.version + 1;
+  return next;
+}
+
 export function game1Partners(lesson: LessonState): Array<[string, string]> {
   const source = lesson.currentGame === 1 ? Object.values(lesson.matches) : lesson.archive.game1;
   const pairs: Array<[string, string]> = [];

@@ -231,18 +231,31 @@ async function main() {
   const fin = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:set_stage", { stage: "finale" });
   assert.equal(fin.lesson.stage, "finale");
 
-  // 重置回干净开场待上课状态
-  const finalReset = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:reset_lesson", {
-    keepKids: false
-  });
-  assert.equal(finalReset.lesson.stage, "intro");
-  assert.equal(finalReset.lesson.pegsPerSide, 20);
+  // 验证网页原生无边框开场动效静态资源全部 200 OK
+  for (const media of ["scene1.webp", "scene2.webp", "scene3.webp", "scene4.webp", "s1_a.mp3", "s4_a.mp3"]) {
+    const r = await fetch(`${BASE}/territory/intro-media/${media}`);
+    assert.equal(r.status, 200, `intro-media ${media} should return 200`);
+    const buf = await r.arrayBuffer();
+    assert(buf.byteLength > 5000, `intro-media ${media} should be non-empty`);
+  }
+
+  // 验证管理端「清除所有记录」：彻底清空一局/二局对局、归档回放与抽签，保留16位名单与20颗配置，并使线上保持净空待上课状态
+  const cleared = await emitAck<{ ok: boolean; lesson: LessonState }>(teacher, "teacher:clear_records", {});
+  assert.equal(cleared.ok, true);
+  assert.equal(Object.keys(cleared.lesson.matches).length, 0);
+  assert.equal(cleared.lesson.archive.game1.length, 0);
+  assert.equal(cleared.lesson.archive.game2.length, 0);
+  assert.equal(cleared.lesson.lottery, null);
+  assert.equal(cleared.lesson.reviewFocus, null);
+  assert.equal(cleared.lesson.kids.length, 16);
+  assert.equal(cleared.lesson.pegsPerSide, 20);
+  assert.equal(cleared.lesson.stage, "intro");
 
   intruder.disconnect();
   teacher.disconnect();
   tablets.forEach((s) => s.disconnect());
   console.log(
-    `[E2E v3 PASS] ${BASE} | 8-stage lesson flow | timer curtain | 16/16 lottery check-in -> direct game2 | G1=${[...allG1].sort().join(",")} | G2=${[...allG2].sort().join(",")}`
+    `[E2E v4 PASS] ${BASE} | borderless intro-media OK | 8-stage flow | clear_records verified | G1=${[...allG1].sort().join(",")} | G2=${[...allG2].sort().join(",")}`
   );
 }
 

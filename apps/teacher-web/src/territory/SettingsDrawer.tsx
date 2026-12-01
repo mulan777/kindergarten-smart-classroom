@@ -5,15 +5,17 @@ import type { Kid, LessonState } from "@smart-classroom/territory-core";
 interface SettingsDrawerProps {
   lesson: LessonState;
   onSave: (patch: { kids?: Kid[]; pegsPerSide?: number }) => void;
+  onClearRecords: () => void;
   onReset: (keepKids: boolean) => void;
   onClose: () => void;
 }
 
-export function SettingsDrawer({ lesson, onSave, onReset, onClose }: SettingsDrawerProps) {
+export function SettingsDrawer({ lesson, onSave, onClearRecords, onReset, onClose }: SettingsDrawerProps) {
   const [kids, setKids] = useState<Kid[]>(() => structuredClone(lesson.kids));
   const [pegs, setPegs] = useState<number>(lesson.pegsPerSide);
   const [bulkText, setBulkText] = useState("");
   const [qrUrl, setQrUrl] = useState("");
+  const [clearedNotice, setClearedNotice] = useState(false);
 
   const tabletUrl = `${window.location.origin}/kid/`;
   const screenUrl = `${window.location.origin}/?screen=1`;
@@ -62,6 +64,34 @@ export function SettingsDrawer({ lesson, onSave, onReset, onClose }: SettingsDra
                 </div>
               </div>
             </div>
+          </section>
+
+          <section className="th-set-sec">
+            <h3>🧹 测试与课堂记录管理</h3>
+            <div className="th-clear-box">
+              <div className="th-clear-desc">
+                <strong>清除所有测试对局与回放记录</strong>
+                <p>一键清空第一局、第二局全部棋盘对局、回放画面、抽签分组与事件日志（16 人名单与插钉颗数保留不变）。</p>
+              </div>
+              <button
+                type="button"
+                className="th-btn-clear-records"
+                onClick={() => {
+                  if (window.confirm("确定清除所有测试/历史对局与回放记录吗？（班级名单与设置将保留）")) {
+                    onClearRecords();
+                    setClearedNotice(true);
+                    window.setTimeout(() => setClearedNotice(false), 4000);
+                  }
+                }}
+              >
+                🗑️ 清除所有记录
+              </button>
+            </div>
+            {clearedNotice && (
+              <div className="th-clear-toast">
+                ✅ 已彻底清除所有对局、回放与抽签记录！现在回放页与全部平板已恢复全新净空状态。
+              </div>
+            )}
           </section>
 
           <section className="th-set-sec">

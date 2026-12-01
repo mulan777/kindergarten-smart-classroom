@@ -1,460 +1,702 @@
 import { useEffect, useRef, useState } from "react";
-import * as THREE from "three";
 import { teacherSound } from "./sound";
 
-interface IntroStageProps {
-  pegsPerSide: number;
+function getApiBase(): string {
+  const env = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+  if (env) return env.replace(/\/$/, "");
+  if (window.location.port === "5173" || window.location.port === "5174") {
+    return `${window.location.protocol}//${window.location.hostname}:4000`;
+  }
+  return window.location.origin;
+}
+
+interface SceneSpec {
+  id: number;
+  image: string;
+  clips: Array<{ file: string; pauseAfterMs: number }>;
+  /** 镜头起始与结束变换：[startScale, endScale, startX%, endX%, startY%, endY%] */
+  cam: [number, number, number, number, number, number];
+}
+
+const SCENES: SceneSpec[] = [
+  {
+    id: 0,
+    image: "scene1.webp",
+    clips: [
+      { file: "s1_a.mp3", pauseAfterMs: 260 },
+      { file: "s1_b.mp3", pauseAfterMs: 240 },
+      { file: "s1_c.mp3", pauseAfterMs: 420 }
+    ],
+    cam: [1.07, 1.15, -1.8, 1.8, -0.6, 0.8]
+  },
+  {
+    id: 1,
+    image: "scene2.webp",
+    clips: [{ file: "s2_a.mp3", pauseAfterMs: 460 }],
+    cam: [1.14, 1.07, 0.8, -0.8, -2.2, 1.2]
+  },
+  {
+    id: 2,
+    image: "scene3.webp",
+    clips: [
+      { file: "s3_a.mp3", pauseAfterMs: 280 },
+      { file: "s3_b.mp3", pauseAfterMs: 450 }
+    ],
+    cam: [1.06, 1.16, -1.0, 1.0, 1.2, -1.0]
+  },
+  {
+    id: 3,
+    image: "scene4.webp",
+    clips: [{ file: "s4_a.mp3", pauseAfterMs: 500 }],
+    cam: [1.14, 1.07, 0, 0, 1.0, -0.5]
+  }
+];
+
+interface Firefly {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  phase: number;
+  hue: number;
+}
+
+interface Petal {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  w: number;
+  h: number;
+  rot: number;
+  vrot: number;
+  tint: string;
+}
+
+interface Spark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+}
+
+export interface IntroStageProps {
+  pegsPerSide?: number;
   onNextToDemo: () => void;
   readOnly?: boolean;
 }
 
-type IntroBeat = 0 | 1 | 2;
-type FocusProp = "all" | "board" | "dishes" | "dice";
-
-function buildStoryHedgehog(isPaipai: boolean): THREE.Group {
-  const g = new THREE.Group();
-  const spineMat = new THREE.MeshLambertMaterial({ color: isPaipai ? 0x6d4c3d : 0x8a583b });
-  const faceMat = new THREE.MeshLambertMaterial({ color: 0xf9e2c7 });
-  const darkMat = new THREE.MeshBasicMaterial({ color: 0x241914 });
-
-  const sh = new THREE.Mesh(
-    new THREE.CircleGeometry(0.85, 20),
-    new THREE.MeshBasicMaterial({ color: 0x1e3514, transparent: true, opacity: 0.22 })
-  );
-  sh.rotation.x = -Math.PI / 2;
-  sh.position.y = 0.02;
-  g.add(sh);
-
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.75, 16, 14), spineMat);
-  body.scale.set(1.06, 0.92, 1.12);
-  body.position.set(0, 0.68, -0.06);
-  g.add(body);
-
-  const coneGeo = new THREE.ConeGeometry(0.18, 0.38, 6);
-  for (const [x, y, z, rx, rz] of [
-    [0, 1.36, -0.1, -0.2, 0],
-    [-0.4, 1.24, -0.2, -0.3, 0.45],
-    [0.4, 1.24, -0.2, -0.3, -0.45],
-    [-0.58, 0.94, -0.22, -0.2, 0.82],
-    [0.58, 0.94, -0.22, -0.2, -0.82]
-  ]) {
-    const c = new THREE.Mesh(coneGeo, spineMat);
-    c.position.set(x, y, z);
-    c.rotation.set(rx, 0, rz);
-    g.add(c);
-  }
-
-  const face = new THREE.Mesh(new THREE.SphereGeometry(0.58, 16, 14), faceMat);
-  face.scale.set(1, 0.88, 0.95);
-  face.position.set(0, 0.62, 0.42);
-  g.add(face);
-
-  for (const sx of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), darkMat);
-    eye.position.set(sx * 0.22, 0.72, 0.88);
-    g.add(eye);
-  }
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 10), darkMat);
-  nose.position.set(0, 0.58, 0.98);
-  g.add(nose);
-
-  if (isPaipai) {
-    const scarf = new THREE.Mesh(
-      new THREE.TorusGeometry(0.46, 0.1, 8, 18),
-      new THREE.MeshLambertMaterial({ color: 0xef4444 })
-    );
-    scarf.rotation.x = Math.PI / 2;
-    scarf.position.set(0, 0.28, 0.16);
-    g.add(scarf);
-  } else {
-    const bow = new THREE.Mesh(
-      new THREE.SphereGeometry(0.2, 10, 8),
-      new THREE.MeshLambertMaterial({ color: 0xf472b6 })
-    );
-    bow.scale.set(1.75, 0.8, 0.6);
-    bow.position.set(0.3, 1.18, 0.36);
-    g.add(bow);
-  }
-  return g;
-}
-
-function makeBigSixDiceFace(num: number): THREE.CanvasTexture {
-  const c = document.createElement("canvas");
-  c.width = 192;
-  c.height = 192;
-  const ctx = c.getContext("2d")!;
-  ctx.fillStyle = "#fffdf5";
-  ctx.fillRect(0, 0, 192, 192);
-  ctx.strokeStyle = "#d99b43";
-  ctx.lineWidth = 12;
-  ctx.strokeRect(8, 8, 176, 176);
-  ctx.fillStyle = num === 1 || num === 4 ? "#dc2626" : "#1e293b";
-  ctx.font = "900 118px 'Microsoft YaHei', sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(String(num), 96, 100);
-  if (num === 6) ctx.fillRect(62, 152, 68, 9);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 /**
- * 环节 ①：情境开场《派派和麦麦分果园》
- * 3 幕课堂导入（故事冲突 -> 认识底板/插钉盘/数字骰子三件宝贝 -> 邀请小嘉宾上台示范）
+ * 环节 ①：网页原生无边框全屏开场动效《森林果园占地盘》
+ * - 100% 铺满画布无黑边、无视频边框、零顶部文字框赘述
+ * - 一进入页面即刻拥有呼吸镜头、阳光光束、飘落花瓣与萤火虫粒子动效；触控屏幕还会绽放星光
+ * - 点击开启后联动 4 幕皮克斯绘本分镜推拉摇移 + 多角色童声配音 + 轻柔八音盒旋律
  */
-export function IntroStage({ pegsPerSide, onNextToDemo, readOnly = false }: IntroStageProps) {
-  const [beat, setBeat] = useState<IntroBeat>(0);
-  const [focusProp, setFocusProp] = useState<FocusProp>("all");
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-  const stateRef = useRef({ beat, focusProp });
-  stateRef.current = { beat, focusProp };
+export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) {
+  const apiBase = getApiBase();
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const layerRefs = useRef<Array<HTMLImageElement | null>>([]);
 
+  const [status, setStatus] = useState<"idle" | "playing" | "paused" | "ended">("idle");
+  const [sceneIdx, setSceneIdx] = useState<number>(0);
+  const [overallProgress, setOverallProgress] = useState<number>(0);
+
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const sceneIdxRef = useRef(sceneIdx);
+  sceneIdxRef.current = sceneIdx;
+
+  // 角色语音与资源缓存
+  const blobUrlsRef = useRef<Map<string, string>>(new Map());
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pauseGateRef = useRef<{ paused: boolean; resume?: () => void }>({ paused: false });
+  const runIdRef = useRef<number>(0);
+  const sceneElapsedRef = useRef<number>(0);
+  const sceneStartPerfRef = useRef<number>(performance.now());
+  const sparksRef = useRef<Spark[]>([]);
+
+  // 轻柔八音盒背景音合成器
+  const bgmCtxRef = useRef<AudioContext | null>(null);
+
+  // 预加载全部 4 张高清插画与 7 段角色配音，确保跨网秒播零卡顿
   useEffect(() => {
-    const el = canvasRef.current;
-    if (!el) return;
+    teacherSound.stopVoice();
+    let cancelled = false;
+    const createdBlobs: string[] = [];
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xd5f2ff);
-
-    const camera = new THREE.PerspectiveCamera(38, el.clientWidth / Math.max(1, el.clientHeight), 0.1, 80);
-    camera.position.set(0, 5.2, 11.4);
-    camera.lookAt(0, 1.0, 0);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.4));
-    renderer.setSize(el.clientWidth, el.clientHeight);
-    el.innerHTML = "";
-    el.appendChild(renderer.domElement);
-
-    scene.add(new THREE.HemisphereLight(0xfffef0, 0x67b850, 1.2));
-    const sun = new THREE.DirectionalLight(0xfff3d1, 0.9);
-    sun.position.set(6, 12, 8);
-    scene.add(sun);
-
-    // 阳光草地小山丘
-    const hill = new THREE.Mesh(
-      new THREE.CylinderGeometry(13, 15, 1.2, 40),
-      new THREE.MeshLambertMaterial({ color: 0x7ecf63 })
-    );
-    hill.position.y = -0.6;
-    scene.add(hill);
-
-    // 背景两棵可爱果树
-    for (const [tx, tz, fruitHex] of [
-      [-6.5, -3.2, 0xef4444],
-      [6.5, -3.2, 0xf59f00]
-    ] as const) {
-      const tree = new THREE.Group();
-      tree.position.set(tx, 0, tz);
-      const trunk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.28, 0.38, 1.8, 10),
-        new THREE.MeshLambertMaterial({ color: 0x8b5a2b })
-      );
-      trunk.position.y = 0.9;
-      const crown = new THREE.Mesh(
-        new THREE.SphereGeometry(1.45, 14, 12),
-        new THREE.MeshLambertMaterial({ color: 0x43a047 })
-      );
-      crown.position.y = 2.4;
-      tree.add(trunk, crown);
-      for (const [fx, fy, fz] of [
-        [-0.55, 2.3, 1.15],
-        [0.48, 2.7, 1.05],
-        [0.0, 1.95, 1.28]
-      ]) {
-        const fr = new THREE.Mesh(
-          new THREE.SphereGeometry(0.18, 10, 8),
-          new THREE.MeshLambertMaterial({ color: fruitHex })
-        );
-        fr.position.set(fx, fy, fz);
-        tree.add(fr);
+    for (const sc of SCENES) {
+      const img = new Image();
+      img.src = `${apiBase}/territory/intro-media/${sc.image}`;
+      for (const clip of sc.clips) {
+        const url = `${apiBase}/territory/intro-media/${clip.file}`;
+        fetch(url)
+          .then((r) => (r.ok ? r.blob() : null))
+          .then((b) => {
+            if (!b || b.size < 100) return;
+            const objUrl = URL.createObjectURL(b);
+            if (cancelled) {
+              URL.revokeObjectURL(objUrl);
+              return;
+            }
+            createdBlobs.push(objUrl);
+            blobUrlsRef.current.set(clip.file, objUrl);
+          })
+          .catch(() => {});
       }
-      scene.add(tree);
     }
-
-    // 派派（左）和麦麦（右）主角
-    const paipai = buildStoryHedgehog(true);
-    paipai.position.set(-2.9, 0, 0.8);
-    paipai.rotation.y = 0.55;
-    scene.add(paipai);
-
-    const maimai = buildStoryHedgehog(false);
-    maimai.position.set(2.9, 0, 0.8);
-    maimai.rotation.y = -0.55;
-    scene.add(maimai);
-
-    // 第二幕飞入展示的三件宝贝：中央底板 + 左右插钉木盘 + 顶部数字骰子碟
-    const propsGroup = new THREE.Group();
-    scene.add(propsGroup);
-
-    const boardProp = new THREE.Group();
-    const wood = new THREE.Mesh(
-      new THREE.BoxGeometry(4.6, 0.24, 3.0),
-      new THREE.MeshLambertMaterial({ color: 0xc98a4b })
-    );
-    wood.position.y = 0.12;
-    const card = new THREE.Mesh(
-      new THREE.BoxGeometry(4.25, 0.06, 2.68),
-      new THREE.MeshLambertMaterial({ color: 0xfef9ea })
-    );
-    card.position.y = 0.26;
-    const stick = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.1, 0.1, 4.0, 12),
-      new THREE.MeshLambertMaterial({ color: 0x94521a })
-    );
-    stick.rotation.z = Math.PI / 2;
-    stick.position.y = 0.34;
-    boardProp.add(wood, card, stick);
-    propsGroup.add(boardProp);
-
-    const dishesProp = new THREE.Group();
-    for (const [dx, hex] of [
-      [-3.45, 0xe53935],
-      [3.45, 0xf59f00]
-    ] as const) {
-      const d = new THREE.Group();
-      d.position.set(dx, 0, 0.2);
-      const bowl = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.95, 0.82, 0.2, 24),
-        new THREE.MeshLambertMaterial({ color: 0xf4dca8 })
-      );
-      bowl.position.y = 0.1;
-      const rim = new THREE.Mesh(
-        new THREE.TorusGeometry(0.9, 0.06, 8, 24),
-        new THREE.MeshLambertMaterial({ color: hex })
-      );
-      rim.rotation.x = Math.PI / 2;
-      rim.position.y = 0.2;
-      d.add(bowl, rim);
-      for (let i = 0; i < 7; i += 1) {
-        const a = (i / 7) * Math.PI * 2;
-        const p = new THREE.Mesh(
-          new THREE.SphereGeometry(0.17, 10, 8),
-          new THREE.MeshLambertMaterial({ color: hex })
-        );
-        p.position.set(i === 0 ? 0 : Math.cos(a) * 0.46, 0.28, i === 0 ? 0 : Math.sin(a) * 0.46);
-        d.add(p);
-      }
-      dishesProp.add(d);
-    }
-    propsGroup.add(dishesProp);
-
-    const diceProp = new THREE.Group();
-    diceProp.position.set(0, 0, -2.35);
-    const saucer = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.95, 0.85, 0.18, 24),
-      new THREE.MeshLambertMaterial({ color: 0xfff8eb })
-    );
-    saucer.position.y = 0.09;
-    const diceMats = [2, 5, 1, 6, 3, 4].map(
-      (n) => new THREE.MeshLambertMaterial({ map: makeBigSixDiceFace(n) })
-    );
-    const diceCube = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.92, 0.92), diceMats);
-    diceCube.position.y = 0.68;
-    diceProp.add(saucer, diceCube);
-    propsGroup.add(diceProp);
-
-    const ro = new ResizeObserver(() => {
-      if (!el) return;
-      camera.aspect = el.clientWidth / Math.max(1, el.clientHeight);
-      camera.updateProjectionMatrix();
-      renderer.setSize(el.clientWidth, el.clientHeight);
-    });
-    ro.observe(el);
-
-    let raf = 0;
-    const targetCam = new THREE.Vector3(0, 5.2, 11.4);
-    const animate = () => {
-      raf = requestAnimationFrame(animate);
-      const t = performance.now() * 0.001;
-      const { beat: b, focusProp: fp } = stateRef.current;
-
-      // 主角欢快弹跳与朝向
-      const targetX0 = b === 0 ? -2.2 : -5.1;
-      const targetX1 = b === 0 ? 2.2 : 5.1;
-      paipai.position.x = THREE.MathUtils.lerp(paipai.position.x, targetX0, 0.08);
-      maimai.position.x = THREE.MathUtils.lerp(maimai.position.x, targetX1, 0.08);
-      paipai.position.y = Math.abs(Math.sin(t * 3.4)) * (b === 2 ? 0.42 : 0.18);
-      maimai.position.y = Math.abs(Math.sin(t * 3.4 + 1.2)) * (b === 2 ? 0.42 : 0.18);
-
-      // 三件宝贝在第2、3幕登场
-      const showProps = b >= 1;
-      const targetScale = showProps ? 1 : 0.001;
-      propsGroup.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.12);
-      propsGroup.visible = propsGroup.scale.x > 0.02;
-
-      boardProp.position.y = fp === "board" ? 0.25 + Math.abs(Math.sin(t * 5)) * 0.25 : 0;
-      dishesProp.position.y = fp === "dishes" ? 0.25 + Math.abs(Math.sin(t * 5)) * 0.25 : 0;
-      diceProp.position.y = fp === "dice" ? 0.25 + Math.abs(Math.sin(t * 5)) * 0.25 : 0;
-      diceCube.rotation.y = t * 0.9;
-      diceCube.rotation.x = Math.sin(t * 0.7) * 0.35;
-
-      if (b === 0) targetCam.set(0, 4.4, 10.2);
-      else targetCam.set(0, 6.8, 9.6);
-      camera.position.lerp(targetCam, 0.07);
-      camera.lookAt(0, 0.75, -0.2);
-
-      renderer.render(scene, camera);
-    };
-    animate();
 
     return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
-      renderer.dispose();
+      cancelled = true;
+      runIdRef.current += 1;
+      if (activeAudioRef.current) {
+        try {
+          activeAudioRef.current.pause();
+        } catch {
+          // ignore
+        }
+        activeAudioRef.current = null;
+      }
+      for (const u of createdBlobs) URL.revokeObjectURL(u);
+      if (bgmCtxRef.current) {
+        void bgmCtxRef.current.close().catch(() => {});
+        bgmCtxRef.current = null;
+      }
+    };
+  }, [apiBase]);
+
+  // 轻柔五声音阶八音盒背景乐（仅在播放中且未静音时轻声伴奏，绝不盖过人声）
+  useEffect(() => {
+    if (status !== "playing") return;
+    const notes = [523.25, 659.25, 783.99, 880.0, 1046.5, 880.0, 783.99, 587.33];
+    let step = 0;
+    const timer = window.setInterval(() => {
+      if (statusRef.current !== "playing" || teacherSound.isMuted()) return;
+      try {
+        const AC =
+          window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!bgmCtxRef.current && AC) bgmCtxRef.current = new AC();
+        const ctx = bgmCtxRef.current;
+        if (!ctx) return;
+        if (ctx.state === "suspended") void ctx.resume();
+        const t0 = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(notes[step % notes.length], t0);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.024, t0 + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.62);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.65);
+        step += 1;
+      } catch {
+        // ignore
+      }
+    }, 680);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
+  // 60fps 镜头平滑运镜 + 全屏阳光/花瓣/萤火虫/触控星光 Canvas 动效（进入页面第一秒就开始动！）
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let w = (canvas.width = canvas.clientWidth || window.innerWidth);
+    let h = (canvas.height = canvas.clientHeight || window.innerHeight);
+
+    const onResize = () => {
+      if (!canvas) return;
+      w = canvas.width = canvas.clientWidth || window.innerWidth;
+      h = canvas.height = canvas.clientHeight || window.innerHeight;
+    };
+    window.addEventListener("resize", onResize);
+
+    const fireflies: Firefly[] = Array.from({ length: 34 }, () => ({
+      x: Math.random() * w,
+      y: Math.random() * h,
+      vx: (Math.random() - 0.5) * 0.45,
+      vy: -0.18 - Math.random() * 0.38,
+      r: 2.2 + Math.random() * 3.8,
+      phase: Math.random() * Math.PI * 2,
+      hue: 38 + Math.random() * 24
+    }));
+
+    const petals: Petal[] = Array.from({ length: 20 }, () => ({
+      x: Math.random() * w,
+      y: Math.random() * h,
+      vx: 0.35 + Math.random() * 0.65,
+      vy: 0.42 + Math.random() * 0.68,
+      w: 7 + Math.random() * 6,
+      h: 4.5 + Math.random() * 4,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.035,
+      tint: Math.random() > 0.4 ? "rgba(255, 214, 224, 0.82)" : "rgba(255, 243, 196, 0.82)"
+    }));
+
+    let raf = 0;
+    let lastNow = performance.now();
+
+    const frame = (now: number) => {
+      const dt = Math.min(50, now - lastNow);
+      lastNow = now;
+      const tSec = now * 0.001;
+
+      // 1) 更新四幕高清图层的无边框推拉摇移镜头（始终带超采样 scale >= 1.06 绝不露边）
+      const activeIdx = sceneIdxRef.current;
+      const st = statusRef.current;
+      if (st === "playing") {
+        sceneElapsedRef.current += dt;
+      }
+      const durEst = activeIdx === 0 ? 14200 : activeIdx === 1 ? 8200 : activeIdx === 2 ? 15000 : 5800;
+
+      for (let i = 0; i < SCENES.length; i += 1) {
+        const el = layerRefs.current[i];
+        if (!el) continue;
+        const [s0, s1, x0, x1, y0, y1] = SCENES[i].cam;
+        if (st === "idle" && i === 0) {
+          // 未点击播放时，首页就已经在轻柔呼吸漂浮！
+          const breatheS = 1.095 + Math.sin(tSec * 0.55) * 0.025;
+          const driftX = Math.sin(tSec * 0.38) * 1.5;
+          const driftY = Math.cos(tSec * 0.44) * 0.8;
+          el.style.transform = `translate3d(${driftX.toFixed(3)}%, ${driftY.toFixed(3)}%, 0) scale(${breatheS.toFixed(4)})`;
+        } else if (i === activeIdx) {
+          const rawP = Math.min(1, sceneElapsedRef.current / durEst);
+          // Smoothstep 缓动 + 播完后继续柔和呼吸
+          const ease = rawP * rawP * (3 - 2 * rawP);
+          const extraBreath = st === "ended" ? Math.sin(tSec * 0.8) * 0.015 : 0;
+          const curS = s0 + (s1 - s0) * ease + extraBreath;
+          const curX = x0 + (x1 - x0) * ease + (st === "ended" ? Math.cos(tSec * 0.5) * 0.7 : 0);
+          const curY = y0 + (y1 - y0) * ease;
+          el.style.transform = `translate3d(${curX.toFixed(3)}%, ${curY.toFixed(3)}%, 0) scale(${curS.toFixed(4)})`;
+        }
+      }
+
+      // 2) 绘制全屏晨光光束 + 萤火虫 + 花瓣 + 触屏星光
+      ctx.clearRect(0, 0, w, h);
+
+      // 森林暖阳斜射光束
+      ctx.save();
+      for (let b = 0; b < 3; b += 1) {
+        const sway = Math.sin(tSec * 0.45 + b * 1.4) * 0.04;
+        const alpha = 0.075 + Math.sin(tSec * 0.7 + b) * 0.025;
+        ctx.save();
+        ctx.translate(w * (0.12 + b * 0.22), -h * 0.1);
+        ctx.rotate(0.42 + sway);
+        const grad = ctx.createLinearGradient(0, 0, 0, h * 1.25);
+        grad.addColorStop(0, `rgba(255, 244, 185, ${alpha.toFixed(3)})`);
+        grad.addColorStop(0.65, `rgba(255, 235, 150, ${(alpha * 0.45).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(255, 235, 150, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(-w * 0.07, 0, w * 0.14, h * 1.3);
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // 飘落果园花瓣
+      for (const p of petals) {
+        p.x += p.vx + Math.sin(tSec * 1.1 + p.rot) * 0.28;
+        p.y += p.vy;
+        p.rot += p.vrot;
+        if (p.y > h + 20) {
+          p.y = -16;
+          p.x = Math.random() * w;
+        }
+        if (p.x > w + 20) p.x = -16;
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.tint;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.w, p.h, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 金色萤火虫与魔法微粒
+      for (const f of fireflies) {
+        f.x += f.vx + Math.sin(tSec * 0.9 + f.phase) * 0.25;
+        f.y += f.vy;
+        if (f.y < -15) {
+          f.y = h + 12;
+          f.x = Math.random() * w;
+        }
+        if (f.x < -15) f.x = w + 12;
+        if (f.x > w + 15) f.x = -12;
+
+        const glowAlpha = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(tSec * 2.4 + f.phase));
+        const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 3.2);
+        g.addColorStop(0, `hsla(${f.hue}, 100%, 88%, ${glowAlpha.toFixed(3)})`);
+        g.addColorStop(0.45, `hsla(${f.hue}, 96%, 68%, ${(glowAlpha * 0.5).toFixed(3)})`);
+        g.addColorStop(1, `hsla(${f.hue}, 96%, 68%, 0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r * 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 触屏与转场星光爆发粒子
+      const sparks = sparksRef.current;
+      for (let i = sparks.length - 1; i >= 0; i -= 1) {
+        const sp = sparks[i];
+        sp.x += sp.vx;
+        sp.y += sp.vy;
+        sp.vy += 0.045;
+        sp.life += 1;
+        if (sp.life >= sp.maxLife) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        const a = 1 - sp.life / sp.maxLife;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = sp.color;
+        ctx.translate(sp.x, sp.y);
+        ctx.rotate(sp.life * 0.12);
+        // 四角小星芒
+        const r = sp.size * (0.6 + 0.4 * a);
+        ctx.beginPath();
+        for (let k = 0; k < 4; k += 1) {
+          const ang = (k * Math.PI) / 2;
+          ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
+          ctx.lineTo(Math.cos(ang + Math.PI / 4) * r * 0.38, Math.sin(ang + Math.PI / 4) * r * 0.38);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      raf = window.requestAnimationFrame(frame);
+    };
+
+    raf = window.requestAnimationFrame(frame);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onResize);
     };
   }, []);
 
-  function speakStoryBeat(nextBeat: IntroBeat) {
+  function spawnSparkBurst(clientX: number, clientY: number, count = 16) {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const palette = ["#fde047", "#fb923c", "#f472b6", "#86efac", "#ffffff"];
+    for (let i = 0; i < count; i += 1) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
+      const spd = 1.6 + Math.random() * 4.2;
+      sparksRef.current.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 0.8,
+        life: 0,
+        maxLife: 28 + Math.floor(Math.random() * 20),
+        size: 5 + Math.random() * 6,
+        color: palette[i % palette.length]
+      });
+    }
+  }
+
+  function waitIfPaused(myRun: number): Promise<boolean> {
+    if (myRun !== runIdRef.current) return Promise.resolve(false);
+    if (!pauseGateRef.current.paused) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      pauseGateRef.current.resume = () => {
+        resolve(myRun === runIdRef.current);
+      };
+    });
+  }
+
+  function sleepControllable(ms: number, myRun: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const start = performance.now();
+      const tick = () => {
+        if (myRun !== runIdRef.current) return resolve(false);
+        if (pauseGateRef.current.paused) {
+          void waitIfPaused(myRun).then((ok) => {
+            if (!ok) return resolve(false);
+            resolve(true);
+          });
+          return;
+        }
+        if (performance.now() - start >= ms) return resolve(true);
+        window.setTimeout(tick, 60);
+      };
+      tick();
+    });
+  }
+
+  function playSingleClip(file: string, myRun: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (myRun !== runIdRef.current) return resolve(false);
+      const src = blobUrlsRef.current.get(file) ?? `${apiBase}/territory/intro-media/${file}`;
+      const audio = new Audio(src);
+      audio.volume = teacherSound.isMuted() ? 0 : 1;
+      activeAudioRef.current = audio;
+
+      let finished = false;
+      const finish = (ok: boolean) => {
+        if (finished) return;
+        finished = true;
+        if (activeAudioRef.current === audio) activeAudioRef.current = null;
+        resolve(ok && myRun === runIdRef.current);
+      };
+
+      const guard = window.setTimeout(() => finish(true), 12_000);
+      audio.onended = () => {
+        window.clearTimeout(guard);
+        finish(true);
+      };
+      audio.onerror = () => {
+        window.clearTimeout(guard);
+        // 即使网络偶发波动，也保持画面节奏优雅推进
+        window.setTimeout(() => finish(true), 2500);
+      };
+
+      const p = audio.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          window.clearTimeout(guard);
+          window.setTimeout(() => finish(true), 2500);
+        });
+      }
+    });
+  }
+
+  async function runStoryFrom(startScene: number) {
     teacherSound.unlock();
-    setBeat(nextBeat);
-    setFocusProp("all");
-    if (nextBeat === 0) {
-      teacherSound.speakText("派派和麦麦来到森林果园，他们都想种大大的地盘，怎样分才公平又不吵架呢？");
-    } else if (nextBeat === 1) {
+    teacherSound.stopVoice();
+
+    const myRun = ++runIdRef.current;
+    pauseGateRef.current = { paused: false };
+
+    if (activeAudioRef.current) {
+      try {
+        activeAudioRef.current.pause();
+      } catch {
+        // ignore
+      }
+      activeAudioRef.current = null;
+    }
+
+    const totalClips = SCENES.reduce((acc, s) => acc + s.clips.length, 0);
+    let doneClips = SCENES.slice(0, startScene).reduce((acc, s) => acc + s.clips.length, 0);
+
+    setStatus("playing");
+
+    for (let s = startScene; s < SCENES.length; s += 1) {
+      if (myRun !== runIdRef.current) return;
+      setSceneIdx(s);
+      sceneIdxRef.current = s;
+      sceneElapsedRef.current = 0;
+      sceneStartPerfRef.current = performance.now();
+
+      // 转场时在屏幕中央绽放一簇柔和魔法星尘
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (rect && s > startScene) {
+        spawnSparkBurst(rect.left + rect.width * 0.5, rect.top + rect.height * 0.52, 20);
+      }
+
+      const scene = SCENES[s];
+      for (const clip of scene.clips) {
+        const okGate = await waitIfPaused(myRun);
+        if (!okGate) return;
+        setOverallProgress(doneClips / totalClips);
+        const okPlay = await playSingleClip(clip.file, myRun);
+        if (!okPlay) return;
+        doneClips += 1;
+        setOverallProgress(doneClips / totalClips);
+        const okGap = await sleepControllable(clip.pauseAfterMs, myRun);
+        if (!okGap) return;
+      }
+    }
+
+    if (myRun === runIdRef.current) {
+      setOverallProgress(1);
+      setStatus("ended");
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (rect) {
+        spawnSparkBurst(rect.left + rect.width * 0.35, rect.top + rect.height * 0.45, 22);
+        spawnSparkBurst(rect.left + rect.width * 0.65, rect.top + rect.height * 0.45, 22);
+      }
       teacherSound.sfxReveal();
-      teacherSound.speakText("看！这里有分界长木棍底板、两盘插钉，还有一个数字骰子！");
-    } else {
-      teacherSound.sfxFanfare();
-      teacherSound.speakText("这个游戏名字叫占地盘，谁愿意上来代表派派，和老师先玩一次呀？");
+    }
+  }
+
+  function handleStageClick(clientX: number, clientY: number) {
+    spawnSparkBurst(clientX, clientY, 14);
+    if (readOnly) return;
+
+    if (status === "idle" || status === "ended") {
+      void runStoryFrom(0);
+      return;
+    }
+
+    if (status === "playing") {
+      pauseGateRef.current.paused = true;
+      activeAudioRef.current?.pause();
+      setStatus("paused");
+      return;
+    }
+
+    if (status === "paused") {
+      pauseGateRef.current.paused = false;
+      if (activeAudioRef.current) {
+        activeAudioRef.current.volume = teacherSound.isMuted() ? 0 : 1;
+        void activeAudioRef.current.play().catch(() => {});
+      }
+      pauseGateRef.current.resume?.();
+      pauseGateRef.current.resume = undefined;
+      setStatus("playing");
     }
   }
 
   return (
-    <div className="th-stage-full">
-      <div ref={canvasRef} className="t-3d-canvas-wrap" />
+    <div
+      ref={stageRef}
+      className="th-motion-stage"
+      onClick={(e) => handleStageClick(e.clientX, e.clientY)}
+    >
+      {/* 4 层无边框全画幅绘本图层：GPU 平滑推拉摇移 + 柔和叠化转场 */}
+      {SCENES.map((sc, idx) => (
+        <img
+          key={sc.id}
+          ref={(el) => {
+            layerRefs.current[idx] = el;
+          }}
+          src={`${apiBase}/territory/intro-media/${sc.image}`}
+          alt=""
+          draggable={false}
+          className={`th-motion-layer ${sceneIdx === idx ? "is-active" : ""}`}
+        />
+      ))}
 
-      {/* 顶部情境故事标题与对话泡泡 */}
-      <div className="th-3d-hud-top">
-        <div className="th-intro-step-pills">
+      {/* 60fps 全屏晨光、花瓣、萤火虫与触控星光粒子层 */}
+      <canvas ref={canvasRef} className="th-motion-fx-canvas" />
+
+      {/* 底部极细流光进度线（无边框不挡画面） */}
+      {status !== "idle" && (
+        <div className="th-motion-progress-track">
+          <div
+            className="th-motion-progress-fill"
+            style={{ width: `${Math.round(overallProgress * 100)}%` }}
+          />
+        </div>
+      )}
+
+      {/* 初始待播放时的中央晶莹悬浮徽章（点击即消融进入全屏动画，绝无文字框赘述） */}
+      {status === "idle" && !readOnly && (
+        <button
+          type="button"
+          className="th-motion-play-orb"
+          onClick={(e) => {
+            e.stopPropagation();
+            spawnSparkBurst(e.clientX, e.clientY, 24);
+            void runStoryFrom(0);
+          }}
+        >
+          <span className="orb-icon">▶</span>
+          <span className="orb-label">开启开场动画</span>
+        </button>
+      )}
+
+      {/* 暂停时的轻巧继续按钮 */}
+      {status === "paused" && !readOnly && (
+        <button
+          type="button"
+          className="th-motion-play-orb paused"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleStageClick(e.clientX, e.clientY);
+          }}
+        >
+          <span className="orb-icon">▶</span>
+          <span className="orb-label">继续播放</span>
+        </button>
+      )}
+
+      {/* 播放完成后的柔和底部按钮（零多余文字遮挡） */}
+      {status === "ended" && !readOnly && (
+        <div className="th-motion-end-cta" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
-            className={`th-chip ${beat === 0 ? "active" : ""}`}
-            onClick={() => !readOnly && speakStoryBeat(0)}
+            className="th-motion-pill-btn secondary"
+            onClick={(e) => {
+              spawnSparkBurst(e.clientX, e.clientY, 18);
+              void runStoryFrom(0);
+            }}
           >
-            🌟 第一幕：森林果园遇到难题
+            🔄 再看一遍
           </button>
           <button
             type="button"
-            className={`th-chip ${beat === 1 ? "active" : ""}`}
-            onClick={() => !readOnly && speakStoryBeat(1)}
+            className="th-motion-pill-btn primary"
+            onClick={() => {
+              teacherSound.sfxFanfare();
+              onNextToDemo();
+            }}
           >
-            🎁 第二幕：认识三件游戏宝贝
-          </button>
-          <button
-            type="button"
-            className={`th-chip ${beat === 2 ? "active" : ""}`}
-            onClick={() => !readOnly && speakStoryBeat(2)}
-          >
-            🙋 第三幕：请小嘉宾上台试玩
+            🎬 进入游戏示范 →
           </button>
         </div>
+      )}
 
-        {beat === 0 && (
-          <div className="th-story-card">
-            <div className="story-bubbles">
-              <span className="b-red">🦔 派派：“我想种大大的红果果地盘！”</span>
-              <span className="b-yellow">🦔 麦麦：“我也想种大大的黄果果地盘！”</span>
-            </div>
-            <div className="story-question">
-              💬 提问小朋友：两个好朋友都想要大地盘，怎样<b>不争不抢、公平又开心</b>地分果园呢？
-            </div>
-          </div>
-        )}
-
-        {beat === 1 && (
-          <div className="th-story-card">
-            <div className="story-question">
-              ✨ 派派和麦麦带来了一个好玩的游戏叫<b>《占地盘》</b>！点一点看看有哪些宝贝：
-            </div>
-            <div className="th-prop-cards">
-              <button
-                type="button"
-                className={`th-prop-btn ${focusProp === "board" ? "on" : ""}`}
-                onClick={() => {
-                  teacherSound.sfxPop(1);
-                  setFocusProp("board");
-                  teacherSound.speakText(`中间有分界长木棍，上下两块地盘各有${pegsPerSide}个插孔`);
-                }}
-              >
-                🪵 <b>底板与分界长木棍</b>
-                <small>沿红旗起点一个对一个排开</small>
-              </button>
-              <button
-                type="button"
-                className={`th-prop-btn ${focusProp === "dishes" ? "on" : ""}`}
-                onClick={() => {
-                  teacherSound.sfxPop(3);
-                  setFocusProp("dishes");
-                  teacherSound.speakText(`左右两边各有一盘插钉，每人${pegsPerSide}颗`);
-                }}
-              >
-                🔴🟡 <b>左右两盘插钉（各{pegsPerSide}颗）</b>
-                <small>从旁边拿出来，输了也要收回去</small>
-              </button>
-              <button
-                type="button"
-                className={`th-prop-btn ${focusProp === "dice" ? "on" : ""}`}
-                onClick={() => {
-                  teacherSound.sfxPop(5);
-                  setFocusProp("dice");
-                  teacherSound.speakText("共用的1到6数字骰子，商量好谁先掷，掷到几就拿几颗钉");
-                }}
-              >
-                🎲 <b>1–6 数字骰子与小碟</b>
-                <small>自己商量先后，看数字拿插钉</small>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {beat === 2 && (
-          <div className="th-story-card">
-            <div className="story-question big">
-              🦔 派派和麦麦问大家：<b>“这个游戏要两个人合作玩，你们谁愿意上来代表派派或麦麦，和老师先玩一次呀？”</b>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 底部推进控制栏 */}
+      {/* 右下角半透明极简控场胶囊（播放中自动半隐，不抢幼儿视线） */}
       {!readOnly && (
-        <div className="th-3d-hud-bottom">
-          <div className="th-hud-group">
-            <button type="button" className="th-chip" onClick={() => speakStoryBeat(beat)}>
-              🔊 播报本幕语音
-            </button>
-          </div>
-
-          <div className="th-hud-group">
-            {beat < 2 ? (
+        <div
+          className={`th-motion-dock ${status === "playing" ? "dimmed" : ""}`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="th-motion-dots" title="点击切换分幕">
+            {SCENES.map((sc, idx) => (
               <button
+                key={sc.id}
                 type="button"
-                className="th-btn-hero"
-                onClick={() => speakStoryBeat((beat + 1) as IntroBeat)}
+                className={`m-dot ${sceneIdx === idx ? "active" : ""}`}
+                onClick={() => void runStoryFrom(idx)}
               >
-                {beat === 0 ? "下一幕：请出游戏宝贝 🎁 →" : "下一幕：邀请小嘉宾上台 🙋 →"}
+                {idx + 1}
               </button>
-            ) : (
-              <button
-                type="button"
-                className="th-btn-go"
-                onClick={() => {
-                  teacherSound.sfxFanfare();
-                  onNextToDemo();
-                }}
-              >
-                🎬 请小嘉宾上台 · 进入 3D 师生示范 →
-              </button>
-            )}
+            ))}
           </div>
-
-          <div className="th-hud-group">
-            <button type="button" className="th-chip" onClick={onNextToDemo}>
-              直接去示范台 →
-            </button>
-          </div>
+          <button
+            type="button"
+            className="m-ctrl"
+            onClick={(e) => handleStageClick(e.clientX, e.clientY)}
+            title={status === "playing" ? "暂停" : "播放"}
+          >
+            {status === "playing" ? "⏸" : "▶"}
+          </button>
+          <button
+            type="button"
+            className="m-ctrl"
+            onClick={() => void runStoryFrom(0)}
+            title="从头重播"
+          >
+            🔄
+          </button>
+          <button
+            type="button"
+            className="m-ctrl go"
+            onClick={() => {
+              runIdRef.current += 1;
+              activeAudioRef.current?.pause();
+              onNextToDemo();
+            }}
+          >
+            进入示范 →
+          </button>
         </div>
       )}
     </div>

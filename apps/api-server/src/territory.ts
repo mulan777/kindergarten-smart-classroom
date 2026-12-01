@@ -11,6 +11,7 @@ import {
   buildReport,
   checkIdle,
   checkInLotterySeat,
+  clearAllRecords,
   createLesson,
   defaultKids,
   drawLottery,
@@ -248,6 +249,16 @@ export class TerritoryStore {
     return this.lesson;
   }
 
+  clearRecords(): LessonState {
+    const now = Date.now();
+    this.lesson = clearAllRecords(this.lesson, now);
+    this.writeChain = this.writeChain
+      .then(() => fsp.writeFile(this.eventsFile, "", "utf8"))
+      .catch(() => {});
+    void this.persistSnapshot();
+    return this.lesson;
+  }
+
   applyMatchAction(tablet: number, action: MatchAction, actor: "kid" | "teacher"): { ok: boolean; error?: string } {
     const match = this.lesson.matches[tablet];
     if (!match) {
@@ -460,6 +471,23 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     res.type("audio/mpeg").sendFile(full);
   });
 
+  router.get("/intro-media/:file", (req, res) => {
+    const clean = path.basename(String(req.params.file || ""));
+    if (!/^[a-z0-9_-]+\.(?:webp|jpg|png|mp3)$/i.test(clean)) {
+      res.status(400).end();
+      return;
+    }
+    const inData = path.join(opts.dataDir, "intro-media", clean);
+    const inAssets = path.join(opts.audioDir, "..", "intro-media", clean);
+    const full = fs.existsSync(inData) ? inData : fs.existsSync(inAssets) ? inAssets : null;
+    if (!full) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader("Cache-Control", "public, max-age=604800");
+    res.sendFile(full);
+  });
+
   const ttsPending = new Map<string, Promise<boolean>>();
   router.get("/tts", async (req, res) => {
     const text = String(req.query.text ?? "").trim().slice(0, 60);
@@ -483,6 +511,73 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
     }
     res.setHeader("Cache-Control", "public, max-age=604800");
     res.type("audio/mpeg").sendFile(outPath);
+  });
+
+  const customVideoPath = path.join(opts.dataDir, "custom-intro.mp4");
+  const defaultDataVideoPath = path.join(opts.dataDir, "intro-story.mp4");
+  const defaultAssetVideoPath = path.join(opts.audioDir, "..", "intro-story.mp4");
+
+  function resolveIntroVideo(): { filePath: string | null; isCustom: boolean; mtime: number } {
+    if (fs.existsSync(customVideoPath) && fs.statSync(customVideoPath).size > 1024) {
+      return { filePath: customVideoPath, isCustom: true, mtime: Math.floor(fs.statSync(customVideoPath).mtimeMs) };
+    }
+    if (fs.existsSync(defaultDataVideoPath) && fs.statSync(defaultDataVideoPath).size > 1024) {
+      return { filePath: defaultDataVideoPath, isCustom: false, mtime: Math.floor(fs.statSync(defaultDataVideoPath).mtimeMs) };
+    }
+    if (fs.existsSync(defaultAssetVideoPath) && fs.statSync(defaultAssetVideoPath).size > 1024) {
+      return { filePath: defaultAssetVideoPath, isCustom: false, mtime: Math.floor(fs.statSync(defaultAssetVideoPath).mtimeMs) };
+    }
+    return { filePath: null, isCustom: false, mtime: 0 };
+  }
+
+  router.get("/intro-video/meta", (_req, res) => {
+    const info = resolveIntroVideo();
+    res.json({ ok: true, available: Boolean(info.filePath), isCustom: info.isCustom, version: info.mtime });
+  });
+
+  router.get("/intro-video.mp4", (_req, res) => {
+    const info = resolveIntroVideo();
+    if (!info.filePath) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader("Cache-Control", "no-cache");
+    res.type("video/mp4").sendFile(info.filePath);
+  });
+
+  router.post(
+    "/intro-video",
+    express.raw({ type: () => true, limit: "150mb" }),
+    async (req, res) => {
+      const buf = req.body as Buffer;
+      if (!Buffer.isBuffer(buf) || buf.length < 1024) {
+        res.status(400).json({ ok: false, error: "视频文件无效或太小" });
+        return;
+      }
+      const tmp = `${customVideoPath}.tmp`;
+      await fsp.writeFile(tmp, buf);
+      await fsp.rename(tmp, customVideoPath);
+      const info = resolveIntroVideo();
+      nsp.to("teachers").emit("server:intro_video_updated", { isCustom: true, version: info.mtime });
+      res.json({ ok: true, isCustom: true, version: info.mtime });
+    }
+  );
+
+  router.delete("/intro-video", async (_req, res) => {
+    try {
+      if (fs.existsSync(customVideoPath)) await fsp.unlink(customVideoPath);
+    } catch {
+      // ignore
+    }
+    const info = resolveIntroVideo();
+    nsp.to("teachers").emit("server:intro_video_updated", { isCustom: false, version: info.mtime });
+    res.json({ ok: true, isCustom: false, version: info.mtime });
+  });
+
+  router.post("/clear-records", (_req, res) => {
+    const lesson = store.clearRecords();
+    broadcastEveryone();
+    res.json({ ok: true, lesson, serverTime: Date.now() });
   });
 
   app.use("/territory", router);
@@ -678,6 +773,12 @@ export function mountTerritory(app: express.Express, io: IOServer, opts: Territo
 
     socket.on("teacher:reset_lesson", (payload: { keepKids?: boolean }, ack?: Ack) => {
       store.resetLesson(payload?.keepKids !== false);
+      broadcastEveryone();
+      ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
+    });
+
+    socket.on("teacher:clear_records", (_payload: unknown, ack?: Ack) => {
+      store.clearRecords();
       broadcastEveryone();
       ack?.({ ok: true, lesson: store.getLesson(), serverTime: Date.now() });
     });
