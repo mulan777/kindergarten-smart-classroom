@@ -19,6 +19,7 @@
 	handle_path /api/* {
 		reverse_proxy api-server:4000
 	}
+	redir /apk /kid/huaban-kid-2.0.apk 302
 	redir /kid /kid/ 308
 	handle_path /kid/* {
 		reverse_proxy student-web:80

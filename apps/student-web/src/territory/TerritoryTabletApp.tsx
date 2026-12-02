@@ -299,6 +299,17 @@ export default function TerritoryTabletApp() {
     setPickingTablet(true);
   }
 
+  function forceReloadLatest() {
+    const bridge = (window as unknown as { HuabanNative?: { reloadFresh?: () => void } }).HuabanNative;
+    if (bridge?.reloadFresh) {
+      bridge.reloadFresh();
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set("_t", String(Date.now()));
+    window.location.replace(url.toString());
+  }
+
   function sendAction(action: KidAction, onDone?: (ok: boolean, err?: string, latestView?: TabletView) => void) {
     if (tablet == null || !socketRef.current) {
       onDone?.(false, "未连接服务器");
@@ -413,6 +424,19 @@ export default function TerritoryTabletApp() {
                 </button>
               </>
             )}
+            <button
+              type="button"
+              className="t-mini-btn"
+              onClick={() => {
+                sound.unlockWithChime();
+                sound.speakKeys(["welcome"]);
+              }}
+            >
+              🔊 测试平板声音
+            </button>
+            <button type="button" className="t-mini-btn" onClick={forceReloadLatest}>
+              🔄 刷新到最新版本
+            </button>
           </div>
         </div>
       </div>
