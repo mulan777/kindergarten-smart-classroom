@@ -39,6 +39,11 @@ export function Lottery3DCanvas({ kids, lottery, spinning }: Lottery3DCanvasProp
   const ref = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef({ kids, lottery, spinning });
   stateRef.current = { kids, lottery, spinning };
+  // 仅当名单内容真正变更时重建贴图，避免 16 位学生签到广播导致 WebGL 画布反复黑屏重建
+  const kidsSig = kids
+    .slice(0, 16)
+    .map((k) => `${k.id}:${k.name}:${k.color}`)
+    .join("|");
 
   useEffect(() => {
     const el = ref.current;
@@ -88,9 +93,14 @@ export function Lottery3DCanvas({ kids, lottery, spinning }: Lottery3DCanvasProp
     scene.add(carousel);
     const sphereGeo = new THREE.SphereGeometry(0.66, 16, 12);
     const spheres: THREE.Mesh[] = [];
-    const displayKids = kids.slice(0, 16);
+    const displayKids = stateRef.current.kids.slice(0, 16);
+    const createdTextures: THREE.CanvasTexture[] = [];
+    const createdMats: THREE.Material[] = [];
     displayKids.forEach((kid, idx) => {
-      const mat = new THREE.MeshLambertMaterial({ map: makeCapsuleTexture(kid) });
+      const tex = makeCapsuleTexture(kid);
+      createdTextures.push(tex);
+      const mat = new THREE.MeshLambertMaterial({ map: tex });
+      createdMats.push(mat);
       const m = new THREE.Mesh(sphereGeo, mat);
       const angle = (idx / Math.max(1, displayKids.length)) * Math.PI * 2;
       m.position.set(Math.cos(angle) * 4.5, 1.0, Math.sin(angle) * 4.5);
@@ -129,9 +139,14 @@ export function Lottery3DCanvas({ kids, lottery, spinning }: Lottery3DCanvasProp
       cancelAnimationFrame(raf);
       ro.disconnect();
       sphereGeo.dispose();
+      ring.geometry.dispose();
+      podium.geometry.dispose();
+      centerOrb.geometry.dispose();
+      createdTextures.forEach((tx) => tx.dispose());
+      createdMats.forEach((mt) => mt.dispose());
       renderer.dispose();
     };
-  }, [kids]);
+  }, [kidsSig]);
 
   return <div ref={ref} className="th-lottery-canvas" />;
 }

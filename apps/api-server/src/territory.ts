@@ -93,15 +93,17 @@ export class TerritoryStore {
 
   setStage(stage: LessonStage): LessonState {
     const now = Date.now();
-    if (
-      stage === "review1" ||
-      stage === "review2" ||
-      stage === "review" ||
-      stage === "lottery" ||
-      stage === "finale" ||
-      stage === "ended"
-    ) {
-      archiveCurrent(this.lesson);
+    if (stage !== "game1" && stage !== "game2") {
+      if (
+        stage === "review1" ||
+        stage === "review2" ||
+        stage === "review" ||
+        stage === "lottery" ||
+        stage === "finale" ||
+        stage === "ended"
+      ) {
+        archiveCurrent(this.lesson);
+      }
       if (this.lesson.timer.status === "running") {
         this.lesson.timer = applyTimerAction(this.lesson.timer, { type: "pause" }, now);
       }

@@ -336,6 +336,13 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
     holeInit: false
   });
 
+  // 当倒计时收屏或切换为只读模式时，立即释放半空中的拖拽状态，避免悬浮插钉定格
+  useEffect(() => {
+    if (props.interactive === false) {
+      animRef.current.drags.clear();
+    }
+  }, [props.interactive]);
+
   // 触发 3D 骰子翻滚 / 1-7 转盘旋转动画
   useEffect(() => {
     if (props.rollSeq !== animRef.current.lastRollSeq && props.rollerValue != null) {
