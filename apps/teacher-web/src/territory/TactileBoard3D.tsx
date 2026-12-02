@@ -775,11 +775,10 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
         return;
       }
 
-      // 2) 检查是否从左盘或右盘拿起插钉
+      // 2) 检查是否从左盘或右盘拿起插钉（不调用 e.preventDefault，保留触屏/鼠标音频激活手势）
       for (const side of [0, 1] as SideIndex[]) {
         const [dx, dz] = DISH_POS[side];
         if (Math.hypot(wx - dx, wz - dz) < 1.82 && p.dishCount[side] > 0) {
-          e.preventDefault();
           try {
             dom.setPointerCapture(e.pointerId);
           } catch {
@@ -808,7 +807,6 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
           for (let i = 0; i < 7; i += 1) {
             if (!p.stickSlots[side][i]) continue;
             if (Math.hypot(wx - STICK_SLOT_X[i], wz - rz) < 0.54) {
-              e.preventDefault();
               try {
                 dom.setPointerCapture(e.pointerId);
               } catch {
@@ -838,7 +836,6 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
           if (!p.holes[side][i]) continue;
           const [hx, hz] = computeHoleCoords(side, i, p.pegsPerSide);
           if (Math.hypot(wx - hx, wz - hz) < 0.44) {
-            e.preventDefault();
             try {
               dom.setPointerCapture(e.pointerId);
             } catch {

@@ -1,6 +1,15 @@
 import { type VoiceKey } from "@smart-classroom/territory-core";
 
-const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
+function resolveApiBase(): string {
+  const env = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+  if (env) return env.replace(/\/$/, "");
+  if (typeof window !== "undefined" && (window.location.port === "5174" || window.location.port === "5173")) {
+    return `${window.location.protocol}//${window.location.hostname}:4000`;
+  }
+  return "";
+}
+
+const API_BASE = resolveApiBase();
 
 const HOT_KEYS: VoiceKey[] = [
   "rolled_prefix",
@@ -17,6 +26,10 @@ const HOT_KEYS: VoiceKey[] = [
   "n10",
   "pick_kid",
   "confirm_kid",
+  "pick_first",
+  "turn_dice",
+  "turn_spinner",
+  "plant_done",
   "final_start",
   "final_done"
 ];
@@ -50,15 +63,18 @@ class SoundManager {
   private installGlobalGestureUnlock() {
     const onGesture = () => {
       this.unlock();
-      // 如果页面刚打开时有一句被浏览器手势策略拦住的欢迎/入座提示，在首次点击时补播一次
       if (this.pendingReplayKeys && !this.muted && !this.playing) {
         const keys = this.pendingReplayKeys;
-        this.pendingReplayKeys = null;
-        this.speakKeys(keys, true);
+        window.setTimeout(() => {
+          if (this.pendingReplayKeys === keys && !this.muted && !this.playing && this.ctx?.state === "running") {
+            this.pendingReplayKeys = null;
+            this.speakKeys(keys, true);
+          }
+        }, 120);
       }
     };
     const opts: AddEventListenerOptions = { capture: true, passive: true };
-    for (const evt of ["pointerup", "touchend", "mousedown", "click", "keydown"]) {
+    for (const evt of ["pointerdown", "pointerup", "touchstart", "touchend", "mousedown", "click", "keydown"]) {
       window.addEventListener(evt, onGesture, opts);
     }
   }
@@ -97,6 +113,10 @@ class SoundManager {
 
   isMuted() {
     return this.muted;
+  }
+
+  getState(): string {
+    return this.ctx?.state ?? "uninitialized";
   }
 
   unlock() {
@@ -377,6 +397,7 @@ class SoundManager {
 
   private tone(freq: number, dur: number, type: OscillatorType = "sine", gainVal = 0.34, delay = 0, slideTo?: number) {
     if (this.muted) return;
+    this.pendingReplayKeys = null;
     const ctx = this.ensureContext();
     if (!ctx || !this.masterOut) return;
 
@@ -478,3 +499,6 @@ class SoundManager {
 }
 
 export const sound = new SoundManager();
+if (typeof window !== "undefined") {
+  (window as unknown as { __territorySound?: SoundManager }).__territorySound = sound;
+}

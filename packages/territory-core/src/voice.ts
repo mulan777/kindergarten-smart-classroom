@@ -18,8 +18,12 @@ export const VOICE_PROMPTS: Record<string, string> = {
   color_yellow: "黄色",
 
   // 掷骰与转盘（仅播报点数，不替孩子做主、不锁先后）
+  pick_first: "商量一下，谁先开始呢？",
+  turn_dice: "轮到你啦，点一点骰子吧！",
+  turn_spinner: "轮到你啦，转一转大转盘吧！",
   rolled_prefix: "掷出了",
   spun_prefix: "转到了",
+  plant_done: "插好啦，下一回合！",
 
   // 结束比地盘
   final_start: "插钉用完啦！比一比，谁占的地盘大？",

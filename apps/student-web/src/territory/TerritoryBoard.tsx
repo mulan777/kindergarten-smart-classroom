@@ -133,6 +133,9 @@ export function TerritoryBoard({
     lastPhaseRef.current = key;
     if (optMatch.phase === "seat") {
       sound.speakKeys([optMatch.preassigned ? "confirm_kid" : "pick_kid"]);
+    } else if (optMatch.phase === "play") {
+      sound.sfxFanfare();
+      sound.speakKeys([optMatch.config.roller === "spinner" ? "turn_spinner" : "pick_first"]);
     } else if (optMatch.phase === "finished") {
       sound.sfxFanfare();
       sound.speakKeys(["final_start"]);
@@ -208,6 +211,13 @@ export function TerritoryBoard({
         }
       } else if (action.to.zone === "hole") {
         sound.sfxHolePlug(plantedOf(res.state.sides[action.side]));
+        if (
+          action.from.zone === "stick" &&
+          stickOf(res.state.sides[action.side]) === 0 &&
+          res.state.phase !== "finished"
+        ) {
+          sound.speakKeys(["plant_done"]);
+        }
       } else if (action.to.zone === "dish") {
         sound.sfxReturnDish();
       }
@@ -265,7 +275,10 @@ export function TerritoryBoard({
         alignTerritoryCompare={optMatch.phase === "finished" && alignFinished}
         interactive={canInteract3D}
         onPickupSfx={() => sound.sfxPickup()}
-        onTapStickHint={() => setToast("👆 按住木棍上的插钉，拖进自己地盘孔里 或 拖回旁边盘子哦！")}
+        onTapStickHint={() => {
+          sound.sfxPop(0);
+          setToast("👆 按住木棍上的插钉，拖进自己地盘孔里 或 拖回旁边盘子哦！");
+        }}
         onRoll={(bySide) => dispatchOptimistic({ type: "roll", bySide })}
         onMovePeg={(side: SideIndex, from: PegZone, to: PegZone) =>
           dispatchOptimistic({ type: "move_peg", side, from, to })

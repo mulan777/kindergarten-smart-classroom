@@ -1,6 +1,15 @@
 import { type VoiceKey } from "@smart-classroom/territory-core";
 
-const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
+function resolveApiBase(): string {
+  const env = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+  if (env) return env.replace(/\/$/, "");
+  if (typeof window !== "undefined" && (window.location.port === "5174" || window.location.port === "5173")) {
+    return `${window.location.protocol}//${window.location.hostname}:4000`;
+  }
+  return "";
+}
+
+const API_BASE = resolveApiBase();
 
 const HOT_KEYS: VoiceKey[] = [
   "rolled_prefix",
@@ -53,7 +62,7 @@ class TeacherSoundManager {
   private installGlobalGestureUnlock() {
     const onGesture = () => this.unlock();
     const opts: AddEventListenerOptions = { capture: true, passive: true };
-    for (const evt of ["pointerup", "touchend", "mousedown", "click", "keydown"]) {
+    for (const evt of ["pointerdown", "pointerup", "touchstart", "touchend", "mousedown", "click", "keydown"]) {
       window.addEventListener(evt, onGesture, opts);
     }
   }
