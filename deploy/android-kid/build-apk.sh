@@ -88,5 +88,5 @@ mkdir -p "$(dirname "$OUT_APK")"
 
 echo "[5/5] Verifying APK signature & manifest..."
 "$APKSIGNER" verify --verbose "$OUT_APK"
-"$AAPT2" dump badging "$OUT_APK" | head -n 12
+"$AAPT2" dump badging "$OUT_APK" | head -n 12 || true
 ls -lh "$OUT_APK"
