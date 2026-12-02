@@ -755,6 +755,7 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
 
     const dom = renderer.domElement;
     dom.style.touchAction = "none";
+    const pendingRolls = new Map<number, SideIndex | null>();
 
     const onPointerDown = (e: PointerEvent) => {
       const p = propsRef.current;
@@ -763,10 +764,14 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
       if (!pt) return;
       const [wx, wz] = pt;
 
-      // 1) 点击顶部共用小碟（骰子 / 转盘）
+      // 1) 点击顶部共用小碟（骰子 / 转盘）：在 pointerup 触发以保证触屏一体机首次触摸即可解锁浏览器音频！
       if (Math.hypot(wx - ROLLER_POS[0], wz - ROLLER_POS[1]) < 1.68) {
-        e.preventDefault();
-        p.onRoll?.(wx < -0.25 ? 0 : wx > 0.25 ? 1 : null);
+        try {
+          dom.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        pendingRolls.set(e.pointerId, wx < -0.25 ? 0 : wx > 0.25 ? 1 : null);
         return;
       }
 
@@ -870,6 +875,14 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
     };
 
     const finishPointer = (e: PointerEvent, cancelled: boolean) => {
+      if (pendingRolls.has(e.pointerId)) {
+        const rollSide = pendingRolls.get(e.pointerId) ?? null;
+        pendingRolls.delete(e.pointerId);
+        if (!cancelled) {
+          propsRef.current.onRoll?.(rollSide);
+        }
+        return;
+      }
       const drag = animRef.current.drags.get(e.pointerId);
       if (!drag) return;
       animRef.current.drags.delete(e.pointerId);

@@ -516,7 +516,12 @@ export function DemoStage({
     matchRef.current = res.state;
     setDemoMatch(res.state);
     if (to.zone === "stick") {
-      teacherSound.sfxStickSnap(stickOf(res.state.sides[side]));
+      const sc = stickOf(res.state.sides[side]);
+      teacherSound.sfxStickSnap(sc);
+      if (from.zone !== "stick") {
+        const nk = numberVoiceKey(sc);
+        if (nk) teacherSound.speakKeys([nk]);
+      }
     } else if (to.zone === "hole") {
       teacherSound.sfxHolePlug(plantedOf(res.state.sides[side]));
     } else if (to.zone === "dish") {

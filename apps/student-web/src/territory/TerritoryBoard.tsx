@@ -200,12 +200,30 @@ export function TerritoryBoard({
       }
     } else if (action.type === "move_peg") {
       if (action.to.zone === "stick") {
-        sound.sfxStickSnap(stickOf(res.state.sides[action.side]));
+        const sc = stickOf(res.state.sides[action.side]);
+        sound.sfxStickSnap(sc);
+        if (action.from.zone !== "stick") {
+          const nk = numberVoiceKey(sc);
+          if (nk) sound.speakKeys([nk]);
+        }
       } else if (action.to.zone === "hole") {
         sound.sfxHolePlug(plantedOf(res.state.sides[action.side]));
       } else if (action.to.zone === "dish") {
         sound.sfxReturnDish();
       }
+    } else if (action.type === "pick_kid") {
+      if (res.state.phase === "play" && optMatch.phase === "seat") {
+        sound.sfxFanfare();
+      } else {
+        sound.sfxHolePlug(3);
+      }
+    } else if (action.type === "unpick_kid") {
+      sound.sfxReturnDish();
+    } else if (action.type === "swap_colors") {
+      sound.sfxPop(3);
+    } else if (action.type === "toggle_beams") {
+      if (res.state.showGuideBeams) sound.sfxReveal();
+      else sound.sfxPop(1);
     } else if (action.type === "help" && action.on) {
       sound.speakKeys(["help_sent"]);
     }

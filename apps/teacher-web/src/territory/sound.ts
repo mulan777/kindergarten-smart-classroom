@@ -28,18 +28,65 @@ const HOT_KEYS: VoiceKey[] = [
 
 class TeacherSoundManager {
   private ctx: AudioContext | null = null;
+  private masterOut: AudioNode | null = null;
+  private voiceGain: GainNode | null = null;
   private muted = false;
+  private currentSource: AudioBufferSourceNode | null = null;
   private currentAudio: HTMLAudioElement | null = null;
   private queue: string[] = [];
   private playing = false;
   private playGen = 0;
-  private blobCache = new Map<string, string>();
+  private rawCache = new Map<string, ArrayBuffer>();
+  private bufCache = new Map<string, AudioBuffer>();
+  private inflightFetch = new Map<string, Promise<ArrayBuffer | null>>();
   private preloaded = false;
   private lastSig = "";
   private lastSigAt = 0;
 
+  constructor() {
+    if (typeof window !== "undefined") {
+      this.installGlobalGestureUnlock();
+      window.setTimeout(() => this.preloadHotVoices(), 250);
+    }
+  }
+
+  private installGlobalGestureUnlock() {
+    const onGesture = () => this.unlock();
+    const opts: AddEventListenerOptions = { capture: true, passive: true };
+    for (const evt of ["pointerup", "touchend", "mousedown", "click", "keydown"]) {
+      window.addEventListener(evt, onGesture, opts);
+    }
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === "undefined") return null;
+    if (!this.ctx) {
+      const AC =
+        window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      const ctx = new AC();
+      this.ctx = ctx;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -10;
+      comp.knee.value = 12;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.15;
+      comp.connect(ctx.destination);
+      this.masterOut = comp;
+
+      const vg = ctx.createGain();
+      vg.gain.value = 1.25;
+      vg.connect(comp);
+      this.voiceGain = vg;
+    }
+    return this.ctx;
+  }
+
   setMuted(m: boolean) {
     this.muted = m;
+    if (this.voiceGain) this.voiceGain.gain.value = m ? 0 : 1.25;
     if (m) this.stopVoice();
   }
 
@@ -49,9 +96,21 @@ class TeacherSoundManager {
 
   unlock() {
     try {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!this.ctx && AC) this.ctx = new AC();
-      if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume();
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      if (ctx.state === "suspended") {
+        void ctx.resume().then(() => {
+          try {
+            const b = ctx.createBuffer(1, 1, ctx.sampleRate);
+            const s = ctx.createBufferSource();
+            s.buffer = b;
+            s.connect(ctx.destination);
+            s.start(0);
+          } catch {
+            // ignore
+          }
+        });
+      }
       if (!this.preloaded) {
         this.preloaded = true;
         this.preloadHotVoices();
@@ -61,46 +120,85 @@ class TeacherSoundManager {
     }
   }
 
+  private fetchRaw(url: string): Promise<ArrayBuffer | null> {
+    const cached = this.rawCache.get(url);
+    if (cached) return Promise.resolve(cached);
+    const existing = this.inflightFetch.get(url);
+    if (existing) return existing;
+    const job = fetch(url)
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((ab) => {
+        if (ab && ab.byteLength > 100) {
+          this.rawCache.set(url, ab);
+          return ab;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.inflightFetch.delete(url);
+      });
+    this.inflightFetch.set(url, job);
+    return job;
+  }
+
+  private async loadBuffer(url: string): Promise<AudioBuffer | null> {
+    const hit = this.bufCache.get(url);
+    if (hit) return hit;
+    const ab = await this.fetchRaw(url);
+    if (!ab) return null;
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    try {
+      const decoded = await ctx.decodeAudioData(ab.slice(0));
+      this.bufCache.set(url, decoded);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
   private preloadHotVoices() {
     let idx = 0;
     const step = () => {
       if (idx >= HOT_KEYS.length) return;
       const key = HOT_KEYS[idx++];
       const rawUrl = `${API_BASE}/territory/audio/${key}.mp3`;
-      fetch(rawUrl)
-        .then((r) => (r.ok ? r.blob() : null))
-        .then((b) => {
-          if (b && b.size > 100) this.blobCache.set(rawUrl, URL.createObjectURL(b));
+      void this.fetchRaw(rawUrl)
+        .then(() => {
+          if (this.ctx) return this.loadBuffer(rawUrl);
+          return null;
         })
-        .catch(() => {})
         .finally(() => {
-          window.setTimeout(step, 120);
+          window.setTimeout(step, 90);
         });
     };
-    window.setTimeout(step, 300);
-  }
-
-  private detachAudio(audio: HTMLAudioElement | null) {
-    if (!audio) return;
-    try {
-      audio.onended = null;
-      audio.onerror = null;
-      audio.onplaying = null;
-      audio.onloadedmetadata = null;
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-    } catch {
-      // ignore
-    }
+    step();
   }
 
   stopVoice() {
     this.playGen += 1;
     this.queue = [];
     this.playing = false;
+    if (this.currentSource) {
+      try {
+        this.currentSource.onended = null;
+        this.currentSource.stop();
+        this.currentSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.currentSource = null;
+    }
     if (this.currentAudio) {
-      this.detachAudio(this.currentAudio);
+      try {
+        this.currentAudio.onended = null;
+        this.currentAudio.onerror = null;
+        this.currentAudio.pause();
+        this.currentAudio.removeAttribute("src");
+      } catch {
+        // ignore
+      }
       this.currentAudio = null;
     }
     try {
@@ -112,7 +210,7 @@ class TeacherSoundManager {
 
   private isDuplicate(sig: string): boolean {
     const now = performance.now();
-    if (sig === this.lastSig && now - this.lastSigAt < 1500 && (this.playing || this.queue.length > 0)) {
+    if (sig === this.lastSig && now - this.lastSigAt < 1200 && (this.playing || this.queue.length > 0)) {
       return true;
     }
     this.lastSig = sig;
@@ -155,121 +253,151 @@ class TeacherSoundManager {
     this.playing = true;
     while (this.queue.length > 0 && gen === this.playGen && !this.muted) {
       const nextUrl = this.queue.shift()!;
-      await this.playAudioUrl(nextUrl, gen);
+      await this.playOne(nextUrl, gen);
     }
     if (gen === this.playGen) this.playing = false;
   }
 
-  /**
-   * 仅播放统一的服务端神经网络童声 MP3（绝不降级调用浏览器机械音 speechSynthesis，彻底杜绝二次异音重播！）
-   */
-  private playAudioUrl(url: string, gen: number): Promise<void> {
-    return new Promise((resolve) => {
+  private async playOne(url: string, gen: number): Promise<void> {
+    if (gen !== this.playGen || this.muted) return;
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === "suspended") {
+      await Promise.race([
+        ctx.resume().catch(() => {}),
+        new Promise<void>((r) => window.setTimeout(r, 450))
+      ]);
+    }
+
+    if (gen !== this.playGen || this.muted) return;
+
+    if (ctx && ctx.state === "running" && this.voiceGain) {
+      const buf = await this.loadBuffer(url);
+      if (buf && gen === this.playGen && !this.muted) {
+        await new Promise<void>((resolve) => {
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.connect(this.voiceGain!);
+          this.currentSource = src;
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            if (this.currentSource === src) this.currentSource = null;
+            resolve();
+          };
+          const guard = window.setTimeout(finish, Math.ceil(buf.duration * 1000) + 1500);
+          src.onended = () => {
+            window.clearTimeout(guard);
+            finish();
+          };
+          src.start(0);
+        });
+        return;
+      }
+    }
+
+    await new Promise<void>((resolve) => {
       if (gen !== this.playGen || this.muted) return resolve();
-      const effectiveUrl = this.blobCache.get(url) ?? url;
-      const audio = new Audio(effectiveUrl);
+      const audio = new Audio(url);
       this.currentAudio = audio;
-      let settled = false;
-      let loadTimer: number | null = null;
-      let endTimer: number | null = null;
-
-      const clearTimers = () => {
-        if (loadTimer != null) {
-          window.clearTimeout(loadTimer);
-          loadTimer = null;
-        }
-        if (endTimer != null) {
-          window.clearTimeout(endTimer);
-          endTimer = null;
-        }
-      };
-
-      const finish = (abortPlayback: boolean) => {
-        if (settled) return;
-        settled = true;
-        clearTimers();
-        if (abortPlayback) this.detachAudio(audio);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
         if (this.currentAudio === audio) this.currentAudio = null;
         resolve();
       };
-
-      const armEndGuard = () => {
-        if (loadTimer != null) {
-          window.clearTimeout(loadTimer);
-          loadTimer = null;
+      const guard = window.setTimeout(() => {
+        try {
+          audio.pause();
+        } catch {
+          // ignore
         }
-        if (endTimer != null) window.clearTimeout(endTimer);
-        const durMs = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration * 1000 + 2500 : 35000;
-        endTimer = window.setTimeout(() => finish(true), durMs);
+        finish();
+      }, 15000);
+      audio.onended = () => {
+        window.clearTimeout(guard);
+        finish();
       };
-
-      // 加载超时仅在尚未出声前生效；一旦开始播放立即清除！
-      loadTimer = window.setTimeout(() => finish(true), 8000);
-
-      audio.onplaying = armEndGuard;
-      audio.onloadedmetadata = () => {
-        if (!audio.paused) armEndGuard();
+      audio.onerror = () => {
+        window.clearTimeout(guard);
+        finish();
       };
-      audio.onended = () => finish(false);
-      audio.onerror = () => finish(true);
-
       const p = audio.play();
-      if (p && typeof p.then === "function") {
-        p.then(() => {
-          if (!settled) armEndGuard();
-        }).catch(() => finish(true));
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          window.clearTimeout(guard);
+          finish();
+        });
       }
     });
   }
 
-  private tone(freq: number, dur: number, type: OscillatorType = "sine", gainVal = 0.16, delay = 0) {
+  private tone(freq: number, dur: number, type: OscillatorType = "sine", gainVal = 0.34, delay = 0, slideTo?: number) {
     if (this.muted) return;
-    this.unlock();
-    const ctx = this.ctx;
-    if (!ctx) return;
-    try {
-      const t0 = ctx.currentTime + delay;
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, t0);
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(gainVal, t0 + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.connect(g);
-      g.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + dur + 0.02);
-    } catch {
-      // ignore
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterOut) return;
+
+    const fire = () => {
+      if (this.muted || ctx.state !== "running" || !this.masterOut) return;
+      try {
+        const t0 = ctx.currentTime + delay;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, t0);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(gainVal, t0 + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(g);
+        g.connect(this.masterOut);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.025);
+      } catch {
+        // ignore
+      }
+    };
+
+    if (ctx.state === "suspended") {
+      void ctx
+        .resume()
+        .then(() => fire())
+        .catch(() => {});
+    } else {
+      fire();
     }
   }
 
   sfxPickup() {
-    this.tone(520, 0.055, "triangle", 0.16);
-    this.tone(780, 0.045, "sine", 0.09, 0.015);
+    this.tone(540, 0.075, "triangle", 0.38, 0, 760);
+    this.tone(860, 0.055, "sine", 0.22, 0.012);
   }
 
   sfxStickSnap(slotIdx = 0) {
-    this.tone(430 + slotIdx * 38, 0.08, "triangle", 0.22);
-    this.tone(690 + slotIdx * 44, 0.05, "sine", 0.12, 0.02);
+    const base = 440 + Math.min(8, slotIdx) * 42;
+    this.tone(240, 0.055, "triangle", 0.38);
+    this.tone(base, 0.12, "triangle", 0.44, 0.01);
+    this.tone(base * 1.5, 0.08, "sine", 0.24, 0.02);
   }
 
   sfxHolePlug(count = 0) {
     const scale = [523.25, 587.33, 659.25, 698.46, 783.99, 880, 987.77, 1046.5];
     const f = scale[count % scale.length];
-    this.tone(240, 0.06, "triangle", 0.2);
-    this.tone(f, 0.13, "sine", 0.2, 0.018);
+    this.tone(210, 0.07, "triangle", 0.45, 0, 140);
+    this.tone(f, 0.18, "triangle", 0.42, 0.015);
+    this.tone(f * 2, 0.11, "sine", 0.18, 0.025);
   }
 
   sfxReturnDish() {
-    this.tone(360, 0.07, "triangle", 0.18);
-    this.tone(285, 0.09, "sine", 0.14, 0.03);
+    this.tone(440, 0.09, "triangle", 0.36);
+    this.tone(330, 0.13, "sine", 0.32, 0.045);
   }
 
   sfxDiceClatter() {
-    [0, 0.09, 0.19, 0.31, 0.45, 0.58].forEach((d, idx) => {
-      this.tone(580 + (idx % 3) * 110, 0.04, "triangle", 0.14, d);
+    [0, 0.085, 0.18, 0.29, 0.42, 0.55].forEach((d, idx) => {
+      this.tone(560 + (idx % 3) * 130, 0.055, "triangle", 0.38, d);
+      this.tone(280 + (idx % 2) * 70, 0.045, "sine", 0.26, d);
     });
   }
 
@@ -278,19 +406,19 @@ class TeacherSoundManager {
   }
 
   sfxTick(step = 0) {
-    this.tone(720 + (step % 5) * 60, 0.04, "triangle", 0.13);
+    this.tone(760 + (step % 5) * 60, 0.05, "triangle", 0.34);
   }
 
   sfxFanfare() {
-    this.tone(523.25, 0.14, "triangle", 0.2, 0);
-    this.tone(659.25, 0.14, "triangle", 0.2, 0.1);
-    this.tone(783.99, 0.16, "triangle", 0.22, 0.2);
-    this.tone(1046.5, 0.3, "sine", 0.24, 0.31);
+    this.tone(523.25, 0.15, "triangle", 0.38, 0);
+    this.tone(659.25, 0.15, "triangle", 0.38, 0.1);
+    this.tone(783.99, 0.18, "triangle", 0.4, 0.2);
+    this.tone(1046.5, 0.34, "sine", 0.42, 0.31);
   }
 
   sfxReveal() {
-    this.tone(587.33, 0.12, "sine", 0.18, 0);
-    this.tone(880, 0.24, "triangle", 0.2, 0.11);
+    this.tone(587.33, 0.14, "triangle", 0.36, 0);
+    this.tone(880, 0.26, "sine", 0.38, 0.1);
   }
 }
 
