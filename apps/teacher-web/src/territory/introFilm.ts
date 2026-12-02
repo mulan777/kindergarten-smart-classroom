@@ -20,13 +20,11 @@ export const FILM_CLIPS: FilmClip[] = [
   { file: "s1_b.mp3", start: 9.0, dur: 3.65, speaker: "pai" }, // 哇！我想在这儿种满红果果！
   { file: "s1_c.mp3", start: 13.0, dur: 2.4, speaker: "mai" }, // 我也想种满黄果果！
   { file: "s2_a.mp3", start: 17.2, dur: 7.63, speaker: "narr" }, // 好朋友不吵架也不争抢。看！猫头鹰送来了…
-  { file: "s3_a.mp3", start: 26.4, dur: 6.98, speaker: "pai" }, // 中间有一根分界长木棍，两边有红插钉和黄插钉，还有数字骰子呢！
-  { file: "s3_b.mp3", start: 34.0, dur: 7.37, speaker: "mai" }, // 掷到数字几，就拿几颗插钉排一排！谁多谁就插进地盘，少的收进盘子里！
-  { file: "s4_a.mp3", start: 43.4, dur: 5.11, speaker: "mai" } // 小朋友们，谁想上来试一试？我们一起玩《占地盘》吧！
+  { file: "s2_end.mp3", start: 25.5, dur: 6.46, speaker: "mai" } // 哇，好神奇呀！小朋友们，猜猜看怎么用它公平地分果园呢？
 ];
 
-export const FILM_TOTAL = 50;
-export const FILM_SCENES = [0, 16.2, 25.8, 42.4];
+export const FILM_TOTAL = 33.2;
+export const FILM_SCENES = [0, 16.2];
 
 export type SfxKind = "whoosh" | "sparkle" | "dice" | "pop" | "plant" | "boing" | "fanfare" | "hoot" | "thud";
 
@@ -35,15 +33,15 @@ export interface FilmEvent {
   kind: SfxKind;
 }
 
-const RED_TO_STICK = (i: number) => 35.6 + i * 0.26;
-const RED_TO_HOLE = (i: number) => 39.0 + i * 0.25;
-const YEL_TO_STICK = (j: number) => 37.9 + j * 0.28;
-const YEL_TO_DISH = (j: number) => 40.4 + j * 0.25;
 const FRUIT_RED = (i: number) => 10.0 + i * 0.3;
 const FRUIT_YEL = (i: number) => 13.3 + i * 0.25;
-const PAI_HOPS = [7.4, 7.95, 9.0, 23.6, 24.2, 24.8, 40.5, 46.6, 47.2, 47.8];
-const MAI_HOPS = [7.6, 8.15, 13.0, 23.7, 24.3, 24.9, 41.0, 46.7, 47.3, 47.9];
+const PAI_HOPS = [7.4, 7.95, 9.0, 23.6, 24.2, 24.8, 28.4, 29.0, 29.6];
+const MAI_HOPS = [7.6, 8.15, 13.0, 23.7, 24.3, 24.9, 28.5, 29.1, 29.7];
 const PEG_HOP_DUR = 0.32;
+const RED_TO_STICK = (i: number) => 99 + i;
+const RED_TO_HOLE = (i: number) => 99 + i;
+const YEL_TO_STICK = (j: number) => 99 + j;
+const YEL_TO_DISH = (j: number) => 99 + j;
 
 export const FILM_EVENTS: FilmEvent[] = (() => {
   const ev: FilmEvent[] = [
@@ -53,24 +51,14 @@ export const FILM_EVENTS: FilmEvent[] = (() => {
     { t: 23.45, kind: "sparkle" },
     { t: 23.9, kind: "whoosh" },
     { t: 25.2, kind: "hoot" },
-    { t: 34.3, kind: "dice" },
-    { t: 37.0, kind: "dice" },
-    { t: 46.3, kind: "hoot" },
-    { t: 47.0, kind: "fanfare" }
+    { t: 28.3, kind: "hoot" },
+    { t: 28.8, kind: "fanfare" }
   ];
-  for (let i = 0; i < 5; i += 1) {
-    ev.push({ t: RED_TO_STICK(i), kind: "pop" });
-    ev.push({ t: RED_TO_HOLE(i) + PEG_HOP_DUR, kind: "plant" });
-  }
-  for (let j = 0; j < 3; j += 1) {
-    ev.push({ t: YEL_TO_STICK(j), kind: "pop" });
-    ev.push({ t: YEL_TO_DISH(j), kind: "pop" });
-  }
   for (let i = 0; i < 6; i += 1) {
     ev.push({ t: FRUIT_RED(i), kind: "pop" });
     ev.push({ t: FRUIT_YEL(i), kind: "pop" });
   }
-  for (const h of [9.0, 13.0, 23.6, 40.5, 46.6]) ev.push({ t: h, kind: "boing" });
+  for (const h of [9.0, 13.0, 23.6, 28.4]) ev.push({ t: h, kind: "boing" });
   return ev.sort((a, b) => a.t - b.t);
 })();
 
@@ -183,11 +171,7 @@ const PITCH_KEYS: Key[] = [
   [19.6, 0],
   [19.9, -0.45],
   [23.0, -0.45],
-  [23.3, 0],
-  [26.8, 0],
-  [27.1, 0.22],
-  [42.2, 0.22],
-  [42.5, 0]
+  [23.3, 0]
 ];
 const LEAN_KEYS: Key[] = [
   [15.3, 0],
@@ -202,21 +186,15 @@ const PAI: CharTracks = {
     [4.4, -1.35],
     [19.4, -1.35],
     [20.4, -1.6],
-    [25.9, -1.6],
-    [26.9, -0.85],
-    [42.4, -0.85],
-    [42.9, -1.9],
-    [43.6, -0.95]
+    [25.2, -1.6],
+    [26.2, -1.2]
   ],
   z: [
     [0, 0.8],
     [19.4, 0.8],
     [20.4, -0.3],
-    [25.9, -0.3],
-    [26.9, -0.35],
-    [42.4, -0.35],
-    [42.9, 0.9],
-    [43.6, 2.3]
+    [25.2, -0.3],
+    [26.2, 2.0]
   ],
   rot: [
     [0, 1.57],
@@ -230,13 +208,8 @@ const PAI: CharTracks = {
     [15.6, 1.45],
     [19.3, 1.45],
     [19.6, 0],
-    [25.9, 0],
-    [26.1, 1.1],
-    [26.8, 0],
-    [42.4, 0],
-    [42.55, -1.6],
-    [43.0, 0.4],
-    [43.6, 0]
+    [25.2, 0],
+    [26.0, 0]
   ],
   outR: [
     [9.3, 0],
@@ -254,21 +227,8 @@ const PAI: CharTracks = {
     [23.4, 0],
     [23.7, 2.6],
     [25.0, 2.6],
-    [25.5, 0],
-    [29.4, 0],
-    [29.8, 0.6],
-    [30.9, 0.6],
-    [31.3, 0],
-    [40.5, 0],
-    [40.8, 2.6],
-    [41.3, 2.6],
-    [41.6, 0.3],
-    [44.1, 0.3],
-    [44.5, 2.4],
-    [46.3, 2.4],
-    [46.5, 2.7],
-    [48.3, 2.7],
-    [48.6, 2.2]
+    [25.4, 0.3],
+    [25.8, 2.4]
   ],
   outL: [
     [9.3, 0],
@@ -282,19 +242,7 @@ const PAI: CharTracks = {
     [23.4, 0],
     [23.7, 2.6],
     [25.0, 2.6],
-    [25.5, 0],
-    [27.0, 0],
-    [27.4, 0.5],
-    [28.9, 0.5],
-    [29.3, 0],
-    [40.5, 0],
-    [40.8, 2.6],
-    [41.3, 2.6],
-    [41.6, 0.3],
-    [46.3, 0.3],
-    [46.5, 2.7],
-    [48.3, 2.7],
-    [48.6, 0.2]
+    [25.5, 0.2]
   ],
   fwdR: [
     [6.0, 0],
@@ -304,55 +252,22 @@ const PAI: CharTracks = {
     [16.9, 0],
     [17.3, 0.7],
     [19.0, 0.7],
-    [19.4, 0],
-    [29.4, 0],
-    [29.8, 0.9],
-    [30.9, 0.9],
-    [31.3, 0],
-    [31.5, 0],
-    [31.9, 1.1],
-    [32.9, 1.1],
-    [33.3, 0],
-    [33.9, 0],
-    [34.15, 2.1],
-    [34.4, 0.5],
-    [34.9, 0],
-    [41.5, 0],
-    [41.7, 1.2],
-    [42.3, 1.2],
-    [42.5, 0]
+    [19.4, 0]
   ],
   fwdL: [
     [16.9, 0],
     [17.3, 0.7],
     [19.0, 0.7],
-    [19.4, 0],
-    [27.0, 0],
-    [27.4, 1.0],
-    [28.9, 1.0],
-    [29.3, 0],
-    [31.5, 0],
-    [31.9, 1.1],
-    [32.9, 1.1],
-    [33.3, 0],
-    [41.5, 0],
-    [41.7, 1.2],
-    [42.3, 1.2],
-    [42.5, 0]
+    [19.4, 0]
   ],
   yaw: [
     [12.8, 0],
     [13.1, 0.55],
     [15.2, 0.55],
     [15.4, 0],
-    [36.9, 0],
-    [37.1, 0.45],
-    [38.9, 0.45],
-    [39.1, 0],
-    [43.5, 0],
-    [43.8, 0.4],
-    [44.3, 0.4],
-    [44.6, 0]
+    [25.6, 0],
+    [26.0, 0.28],
+    [28.0, 0]
   ],
   hops: PAI_HOPS
 };
@@ -363,11 +278,8 @@ const MAI: CharTracks = {
     [4.8, 1.35],
     [19.4, 1.35],
     [20.4, 1.6],
-    [25.9, 1.6],
-    [26.9, 0.85],
-    [42.4, 0.85],
-    [42.9, 1.9],
-    [43.6, 0.95]
+    [25.2, 1.6],
+    [26.2, 1.2]
   ],
   z: PAI.z,
   rot: [
@@ -382,13 +294,8 @@ const MAI: CharTracks = {
     [15.6, -1.45],
     [19.3, -1.45],
     [19.6, 0],
-    [25.9, 0],
-    [26.1, -1.1],
-    [26.8, 0],
-    [42.4, 0],
-    [42.55, 1.6],
-    [43.0, -0.4],
-    [43.6, 0]
+    [25.2, 0],
+    [26.0, 0]
   ],
   outL: [
     [13.2, 0],
@@ -406,13 +313,8 @@ const MAI: CharTracks = {
     [23.5, 0],
     [23.8, 2.6],
     [25.1, 2.6],
-    [25.6, 0],
-    [43.4, 0],
-    [43.8, 2.5],
-    [46.3, 2.5],
-    [46.5, 2.7],
-    [48.3, 2.7],
-    [48.6, 2.2]
+    [25.4, 0.3],
+    [25.8, 2.4]
   ],
   outR: [
     [13.2, 0],
@@ -426,11 +328,7 @@ const MAI: CharTracks = {
     [23.5, 0],
     [23.8, 2.6],
     [25.1, 2.6],
-    [25.6, 0],
-    [46.3, 0],
-    [46.5, 2.7],
-    [48.3, 2.7],
-    [48.6, 0.2]
+    [25.6, 0.2]
   ],
   fwdL: [
     [6.2, 0],
@@ -440,47 +338,19 @@ const MAI: CharTracks = {
     [16.9, 0],
     [17.3, 0.7],
     [19.0, 0.7],
-    [19.4, 0],
-    [36.7, 0],
-    [36.95, 2.1],
-    [37.15, 0.5],
-    [37.6, 0],
-    [41.5, 0],
-    [41.7, 1.2],
-    [42.3, 1.2],
-    [42.5, 0]
+    [19.4, 0]
   ],
   fwdR: [
     [16.9, 0],
     [17.3, 0.7],
     [19.0, 0.7],
-    [19.4, 0],
-    [35.4, 0],
-    [35.8, 0.9],
-    [36.4, 0.9],
-    [36.6, 0],
-    [39.0, 0],
-    [39.3, 1.0],
-    [40.2, 1.0],
-    [40.4, 0],
-    [41.5, 0],
-    [41.7, 1.2],
-    [42.3, 1.2],
-    [42.5, 0]
+    [19.4, 0]
   ],
   yaw: [
     [9.0, 0],
     [9.3, -0.55],
     [12.6, -0.55],
-    [12.9, 0],
-    [26.6, 0],
-    [26.9, -0.45],
-    [33.4, -0.45],
-    [33.7, 0],
-    [34.2, 0],
-    [34.4, -0.45],
-    [35.4, -0.45],
-    [35.6, 0]
+    [12.9, 0]
   ],
   hops: MAI_HOPS
 };
@@ -509,23 +379,10 @@ function poseFromTracks(tr: CharTracks, t: number, rt: number, isPai: boolean): 
     outL += Math.sin(rt * 6) * 0.15;
     outR += Math.sin(rt * 6 + 1) * 0.15;
   }
-  // 拿插钉时一下一下伸手
-  if (isPai && (win(t, 35.6, 37.0) || win(t, 39.0, 40.3))) {
-    fwdR += Math.abs(Math.sin((t - 35.6) * 12)) * 0.7;
-  }
-  if (!isPai && (win(t, 37.9, 38.9) || win(t, 40.4, 41.2))) {
-    fwdL += Math.abs(Math.sin((t - 37.9) * 11)) * 0.7;
-  }
-  // 拍手
-  if (win(t, 41.7, 42.3)) {
-    const c = 0.35 + Math.sin(rt * 16) * 0.3;
-    outL += c;
-    outR += c;
-  }
-  // 挥手打招呼
+  // 挥手打招呼（故事悬念结尾向小朋友挥手提问）
   const outerWave = Math.sin(rt * 11) * 0.38;
-  if (isPai && (win(t, 44.5, 46.3) || t >= 48.6)) outR += outerWave;
-  if (!isPai && (win(t, 43.8, 46.3) || t >= 48.6)) outL += outerWave;
+  if (isPai && t >= 25.8) outR += outerWave;
+  if (!isPai && t >= 25.8) outL += outerWave;
   // 拍手庆祝转圈
   if (win(t, 23.7, 25.0)) {
     const w = Math.sin(rt * 13) * 0.25;
@@ -538,7 +395,7 @@ function poseFromTracks(tr: CharTracks, t: number, rt: number, isPai: boolean): 
   if (win(t, 1.4, 4.4) && walk > 0.2) pitch += Math.sin(rt * 9) * 0.03;
 
   let hop = hopHeight(t, tr.hops);
-  if (t >= 48.6) hop = Math.max(hop, Math.max(0, Math.sin(rt * 3.2 + (isPai ? 0 : 1.6))) * 0.12);
+  if (t >= 30.0) hop = Math.max(hop, Math.max(0, Math.sin(rt * 3.2 + (isPai ? 0 : 1.6))) * 0.12);
 
   return {
     x,
@@ -594,18 +451,9 @@ const CAM: CamKey[] = [
   [19.3, 0, 2.2, 8.6, 0, 1.8, 0],
   [21.5, 0.8, 1.6, 8.4, 0, 3.0, 0],
   [23.4, 0, 2.8, 6.2, 0, 0.9, 0.9],
-  [25.8, 0, 3.0, 5.0, 0, 0.85, 0.7],
-  [27.0, 0, 3.1, 4.2, 0, 0.8, 0.8],
-  [28.5, 0, 2.4, 2.9, 0, 0.8, 0.9],
-  [30.5, 0, 3.0, 3.8, 0, 0.8, 0.9],
-  [33.5, 0, 3.0, 3.8, 0, 0.8, 0.9],
-  [34.2, -0.5, 2.6, 3.2, -0.2, 0.8, 1.0],
-  [37.0, 0.5, 2.6, 3.2, 0.2, 0.8, 1.0],
-  [39.0, 0, 3.4, 3.0, 0, 0.75, 0.9],
-  [42.0, 0, 3.0, 4.0, 0, 0.9, 0.9],
-  [43.4, 0, 1.9, 6.4, 0, 1.3, 1.6],
-  [48.5, 0, 2.1, 7.2, 0, 1.4, 1.4],
-  [50, 0, 2.2, 7.6, 0, 1.4, 1.4]
+  [25.6, 0, 2.1, 6.6, 0, 1.25, 1.3],
+  [31.5, 0, 2.1, 7.2, 0, 1.35, 1.3],
+  [33.2, 0, 2.2, 7.5, 0, 1.35, 1.3]
 ];
 
 function camAt(t: number, pos: THREE.Vector3, tgt: THREE.Vector3) {
@@ -1457,10 +1305,9 @@ export class IntroFilm {
     this.makeBurst(13.3, new THREE.Vector3(1.3, 0.6, -1.8), 40, [0xffd54f, 0xfff176, 0xffffff], 1.8, -1.5, 1.2, 0.14);
     this.makeBurst(22.0, new THREE.Vector3(0, 2.9, 0.9), 50, gold, 1.4, -0.6, 1.6, 0.13, 0);
     this.makeBurst(23.4, new THREE.Vector3(0, 0.85, 0.9), 90, gold, 2.6, -2.6, 1.5, 0.15);
-    this.makeBurst(40.0, new THREE.Vector3(-0.68, 0.9, 0.9), 40, [0xff5252, 0xffd54f, 0xffffff], 1.6, -2.0, 1.0, 0.12);
-    this.makeBurst(47.0, new THREE.Vector3(0, 3.0, 2.0), 160, [0xff5252, 0xffd54f, 0x4fc3f7, 0x81c784, 0xf48fb1, 0xffffff], 4.0, -3.2, 3.0, 0.2);
-    this.makeBurst(47.6, new THREE.Vector3(-1.6, 2.4, 1.8), 70, gold, 2.6, -2.0, 2.0, 0.15);
-    this.makeBurst(47.9, new THREE.Vector3(1.6, 2.4, 1.8), 70, gold, 2.6, -2.0, 2.0, 0.15);
+    this.makeBurst(28.8, new THREE.Vector3(0, 3.0, 2.0), 150, [0xff5252, 0xffd54f, 0x4fc3f7, 0x81c784, 0xf48fb1, 0xffffff], 3.8, -3.2, 2.6, 0.2);
+    this.makeBurst(29.3, new THREE.Vector3(-1.6, 2.4, 1.8), 65, gold, 2.5, -2.0, 1.9, 0.15);
+    this.makeBurst(29.6, new THREE.Vector3(1.6, 2.4, 1.8), 65, gold, 2.5, -2.0, 1.9, 0.15);
   }
 
   /* ---------------- per-frame ---------------- */
@@ -1561,7 +1408,7 @@ export class IntroFilm {
       owl.root.position.set(-5, 4.35, -4.0);
       owl.root.rotation.y = 0.5;
       owl.body.rotation.x = 0;
-      const cheer = !idle && win(t, 46.2, 47.8);
+      const cheer = !idle && win(t, 28.2, 30.0);
       const flap = cheer ? 0.3 + (Math.sin(rt * 16) * 0.5 + 0.5) * 1.1 : 0.08 + Math.sin(rt * 1.5) * 0.04;
       owl.wingL.rotation.z = flap;
       owl.wingR.rotation.z = -flap;

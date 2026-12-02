@@ -1,4 +1,4 @@
-import { VOICE_PROMPTS, type VoiceKey } from "@smart-classroom/territory-core";
+import { type VoiceKey } from "@smart-classroom/territory-core";
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 
@@ -22,11 +22,13 @@ class SoundManager {
   private ctx: AudioContext | null = null;
   private muted = false;
   private currentAudio: HTMLAudioElement | null = null;
-  private queue: Array<{ url: string; fallbackText: string }> = [];
+  private queue: string[] = [];
   private playing = false;
   private playGen = 0;
   private blobCache = new Map<string, string>();
   private preloaded = false;
+  private lastSig = "";
+  private lastSigAt = 0;
 
   setMuted(m: boolean) {
     this.muted = m;
@@ -75,17 +77,27 @@ class SoundManager {
     window.setTimeout(step, 300);
   }
 
+  private detachAudio(audio: HTMLAudioElement | null) {
+    if (!audio) return;
+    try {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.onplaying = null;
+      audio.onloadedmetadata = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    } catch {
+      // ignore
+    }
+  }
+
   stopVoice() {
     this.playGen += 1;
     this.queue = [];
     this.playing = false;
     if (this.currentAudio) {
-      try {
-        this.currentAudio.pause();
-        this.currentAudio.currentTime = 0;
-      } catch {
-        // ignore
-      }
+      this.detachAudio(this.currentAudio);
       this.currentAudio = null;
     }
     try {
@@ -95,45 +107,62 @@ class SoundManager {
     }
   }
 
+  private isDuplicate(sig: string): boolean {
+    const now = performance.now();
+    if (sig === this.lastSig && now - this.lastSigAt < 1500 && (this.playing || this.queue.length > 0)) {
+      return true;
+    }
+    this.lastSig = sig;
+    this.lastSigAt = now;
+    return false;
+  }
+
   speakKeys(keys: VoiceKey[], interrupt = true) {
     if (this.muted || keys.length === 0) return;
-    if (interrupt) this.stopVoice();
+    const sig = `k:${keys.join(",")}`;
+    if (interrupt && this.isDuplicate(sig)) return;
+    if (interrupt) {
+      this.stopVoice();
+      this.lastSig = sig;
+      this.lastSigAt = performance.now();
+    }
     const gen = this.playGen;
     for (const key of keys) {
-      this.queue.push({
-        url: `${API_BASE}/territory/audio/${key}.mp3`,
-        fallbackText: VOICE_PROMPTS[key] ?? ""
-      });
+      this.queue.push(`${API_BASE}/territory/audio/${key}.mp3`);
     }
     if (!this.playing) void this.drain(gen);
   }
 
   speakText(text: string, interrupt = true) {
-    if (this.muted || !text.trim()) return;
-    if (interrupt) this.stopVoice();
+    const clean = text.trim();
+    if (this.muted || !clean) return;
+    const sig = `t:${clean}`;
+    if (interrupt && this.isDuplicate(sig)) return;
+    if (interrupt) {
+      this.stopVoice();
+      this.lastSig = sig;
+      this.lastSigAt = performance.now();
+    }
     const gen = this.playGen;
-    this.queue.push({
-      url: `${API_BASE}/territory/tts?text=${encodeURIComponent(text.trim())}`,
-      fallbackText: text.trim()
-    });
+    this.queue.push(`${API_BASE}/territory/tts?text=${encodeURIComponent(clean)}`);
     if (!this.playing) void this.drain(gen);
   }
 
   speakMixed(items: Array<{ key?: VoiceKey; text?: string }>, interrupt = true) {
     if (this.muted || items.length === 0) return;
-    if (interrupt) this.stopVoice();
+    const sig = `m:${items.map((x) => x.key ?? x.text ?? "").join("|")}`;
+    if (interrupt && this.isDuplicate(sig)) return;
+    if (interrupt) {
+      this.stopVoice();
+      this.lastSig = sig;
+      this.lastSigAt = performance.now();
+    }
     const gen = this.playGen;
     for (const item of items) {
       if (item.key) {
-        this.queue.push({
-          url: `${API_BASE}/territory/audio/${item.key}.mp3`,
-          fallbackText: VOICE_PROMPTS[item.key] ?? ""
-        });
+        this.queue.push(`${API_BASE}/territory/audio/${item.key}.mp3`);
       } else if (item.text?.trim()) {
-        this.queue.push({
-          url: `${API_BASE}/territory/tts?text=${encodeURIComponent(item.text.trim())}`,
-          fallbackText: item.text.trim()
-        });
+        this.queue.push(`${API_BASE}/territory/tts?text=${encodeURIComponent(item.text.trim())}`);
       }
     }
     if (!this.playing) void this.drain(gen);
@@ -142,64 +171,69 @@ class SoundManager {
   private async drain(gen: number) {
     this.playing = true;
     while (this.queue.length > 0 && gen === this.playGen && !this.muted) {
-      const next = this.queue.shift()!;
-      const ok = await this.playAudioUrl(next.url, gen);
-      if (!ok && gen === this.playGen && !this.muted && next.fallbackText) {
-        await this.fallbackSpeech(next.fallbackText, gen);
-      }
+      const nextUrl = this.queue.shift()!;
+      await this.playAudioUrl(nextUrl, gen);
     }
     if (gen === this.playGen) this.playing = false;
   }
 
-  private playAudioUrl(url: string, gen: number): Promise<boolean> {
+  /**
+   * 仅播放统一的服务端神经网络童声 MP3（绝不降级调用浏览器机械音 speechSynthesis，彻底杜绝二次异音重播！）
+   */
+  private playAudioUrl(url: string, gen: number): Promise<void> {
     return new Promise((resolve) => {
-      if (gen !== this.playGen || this.muted) return resolve(true);
+      if (gen !== this.playGen || this.muted) return resolve();
       const effectiveUrl = this.blobCache.get(url) ?? url;
       const audio = new Audio(effectiveUrl);
       this.currentAudio = audio;
       let settled = false;
-      const done = (ok: boolean) => {
+      let loadTimer: number | null = null;
+      let endTimer: number | null = null;
+
+      const clearTimers = () => {
+        if (loadTimer != null) {
+          window.clearTimeout(loadTimer);
+          loadTimer = null;
+        }
+        if (endTimer != null) {
+          window.clearTimeout(endTimer);
+          endTimer = null;
+        }
+      };
+
+      const finish = (abortPlayback: boolean) => {
         if (settled) return;
         settled = true;
+        clearTimers();
+        if (abortPlayback) this.detachAudio(audio);
         if (this.currentAudio === audio) this.currentAudio = null;
-        resolve(ok);
-      };
-      const timer = window.setTimeout(() => done(false), 4500);
-      const cleanup = (ok: boolean) => {
-        window.clearTimeout(timer);
-        done(ok);
-      };
-      audio.onended = () => cleanup(true);
-      audio.onerror = () => cleanup(false);
-      const p = audio.play();
-      if (p && typeof p.catch === "function") {
-        p.catch(() => cleanup(false));
-      }
-    });
-  }
-
-  private fallbackSpeech(text: string, gen: number): Promise<void> {
-    return new Promise((resolve) => {
-      if (gen !== this.playGen || this.muted || typeof window === "undefined" || !("speechSynthesis" in window)) {
-        return resolve();
-      }
-      try {
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = "zh-CN";
-        u.rate = 0.98;
-        u.pitch = 1.08;
-        const timer = window.setTimeout(() => resolve(), 4000);
-        u.onend = () => {
-          window.clearTimeout(timer);
-          resolve();
-        };
-        u.onerror = () => {
-          window.clearTimeout(timer);
-          resolve();
-        };
-        window.speechSynthesis.speak(u);
-      } catch {
         resolve();
+      };
+
+      const armEndGuard = () => {
+        if (loadTimer != null) {
+          window.clearTimeout(loadTimer);
+          loadTimer = null;
+        }
+        if (endTimer != null) window.clearTimeout(endTimer);
+        const durMs = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration * 1000 + 2500 : 35000;
+        endTimer = window.setTimeout(() => finish(true), durMs);
+      };
+
+      loadTimer = window.setTimeout(() => finish(true), 8000);
+
+      audio.onplaying = armEndGuard;
+      audio.onloadedmetadata = () => {
+        if (!audio.paused) armEndGuard();
+      };
+      audio.onended = () => finish(false);
+      audio.onerror = () => finish(true);
+
+      const p = audio.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          if (!settled) armEndGuard();
+        }).catch(() => finish(true));
       }
     });
   }

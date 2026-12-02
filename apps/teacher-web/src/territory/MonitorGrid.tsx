@@ -226,7 +226,7 @@ export function MonitorGrid({
                 onClick={() => {
                   teacherSound.unlock();
                   teacherSound.sfxFanfare();
-                  teacherSound.speakText("时间到啦！请小朋友们放下平板，回到小椅子上看大屏幕吧！");
+                  teacherSound.speakKeys(["timeup_curtain"]);
                   onTimerAction({ type: "timeup_curtain" });
                 }}
               >

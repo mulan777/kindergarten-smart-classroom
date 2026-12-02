@@ -35,8 +35,8 @@ function getApiBase(): string {
 const isScreenMode = new URLSearchParams(window.location.search).get("screen") === "1";
 
 const STAGE_TABS: Array<{ id: LessonStage; label: string; icon: string }> = [
-  { id: "intro", label: "① 开场", icon: "🌟" },
-  { id: "demo", label: "② 示范", icon: "🎬" },
+  { id: "intro", label: "① 情境导入", icon: "🌟" },
+  { id: "demo", label: "② 规则与示范", icon: "📖" },
   { id: "game1", label: "③ 第一局(1-6)", icon: "🎲" },
   { id: "review1", label: "④ 一局回放", icon: "🔍" },
   { id: "lottery", label: "⑤ 抽签签到", icon: "🎡" },
@@ -132,7 +132,7 @@ export default function TerritoryTeacherApp() {
     });
     socket.on("server:timer_timeup", () => {
       teacherSound.sfxFanfare();
-      teacherSound.speakText("时间到啦！请小朋友们放下平板，回到小椅子上看大屏幕吧！");
+      teacherSound.speakKeys(["timeup_curtain"]);
     });
 
     if (socket.connected) join();

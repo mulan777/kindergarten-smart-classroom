@@ -461,7 +461,7 @@ export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) 
           }}
         >
           <span className="orb-icon">{status === "loading" ? "✦" : "▶"}</span>
-          <span className="orb-label">{status === "loading" ? "动画准备中…" : "播放开场动画"}</span>
+          <span className="orb-label">{status === "loading" ? "动画准备中…" : "播放故事导入"}</span>
         </button>
       )}
 
@@ -485,7 +485,7 @@ export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) 
             🔄 再看一遍
           </button>
           <button type="button" className="th-motion-pill-btn primary" onClick={goDemo}>
-            🎬 进入游戏示范 →
+            📖 揭秘游戏规则 →
           </button>
         </div>
       )}
@@ -515,7 +515,7 @@ export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) 
             🔄
           </button>
           <button type="button" className="m-ctrl go" onClick={goDemo}>
-            进入示范 →
+            揭秘规则 →
           </button>
         </div>
       )}
