@@ -147,7 +147,8 @@ function makeWheelTexture(): THREE.CanvasTexture {
     const ty = cy + Math.sin(mid) * 164;
     ctx.save();
     ctx.translate(tx, ty);
-    ctx.rotate(mid + Math.PI / 2);
+    // 文字顶部朝向圆心：当扇区停在底部红指针正上方时，中奖数字 100% 正立易认
+    ctx.rotate(mid - Math.PI / 2);
     ctx.font = "900 76px 'Microsoft YaHei', sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -156,6 +157,13 @@ function makeWheelTexture(): THREE.CanvasTexture {
     ctx.strokeText(String(i + 1), 0, 0);
     ctx.fillStyle = "#1e293b";
     ctx.fillText(String(i + 1), 0, 0);
+    // 给数字 6 加白色描边底线，旋转过程中也不与 9 混淆
+    if (i + 1 === 6) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(-26, 36, 52, 10);
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(-23, 38, 46, 6);
+    }
     ctx.restore();
   }
   ctx.beginPath();
@@ -169,6 +177,18 @@ function makeWheelTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+/**
+ * 计算 1–7 转盘让数字 val（1..7）扇区正中心精准对准底部红色指针（+Z，θ = 0）时的 rotation.y：
+ * Three.js CylinderGeometry 顶面 UV 满足 θ = -φ，Canvas 扇区中心 φ_i = -π/2 + (i + 0.5) * step，
+ * 故初始局部角 θ_i = π/2 - (i + 0.5) * step；施加 rotation.y = α 后 θ_world = θ_i + α = 0
+ * => α = (i + 0.5) * step - π/2 (mod 2π)。
+ */
+function spinnerAngleForValue(val: number): number {
+  const idx = Math.max(0, Math.min(6, Math.round(val) - 1));
+  const sector = (Math.PI * 2) / 7;
+  return (((idx + 0.5) * sector - Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
 }
 
 const DICE_FACE_ROT: Record<number, [number, number, number]> = {
@@ -303,9 +323,9 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
     lastReplayKey: props.replayStepKey ?? -1,
     diceStart: -1,
     diceTarget: props.rollerValue ?? 1,
-    wheelAngle: 0,
-    wheelStartAngle: 0,
-    wheelTargetAngle: 0,
+    wheelAngle: spinnerAngleForValue(props.rollerValue ?? 1),
+    wheelStartAngle: spinnerAngleForValue(props.rollerValue ?? 1),
+    wheelTargetAngle: spinnerAngleForValue(props.rollerValue ?? 1),
     wheelStart: -1,
     drags: new Map<number, ActiveDrag>(),
     flights: [] as FlightAnim[],
@@ -325,9 +345,7 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
         animRef.current.diceStart = now;
         animRef.current.diceTarget = props.rollerValue;
       } else {
-        const idx = Math.max(0, Math.min(6, props.rollerValue - 1));
-        const sector = (Math.PI * 2) / 7;
-        const targetMod = (Math.PI - (idx + 0.5) * sector + Math.PI * 4) % (Math.PI * 2);
+        const targetMod = spinnerAngleForValue(props.rollerValue);
         const curMod = ((animRef.current.wheelAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
         let delta = targetMod - curMod;
         if (delta < 0) delta += Math.PI * 2;
@@ -351,9 +369,7 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
         animRef.current.diceStart = now;
         animRef.current.diceTarget = ev.value;
       } else {
-        const idx = Math.max(0, Math.min(6, ev.value - 1));
-        const sector = (Math.PI * 2) / 7;
-        const targetMod = (Math.PI - (idx + 0.5) * sector + Math.PI * 4) % (Math.PI * 2);
+        const targetMod = spinnerAngleForValue(ev.value);
         const curMod = ((animRef.current.wheelAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
         let delta = targetMod - curMod;
         if (delta < 0) delta += Math.PI * 2;
@@ -601,11 +617,11 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
     wheelGroup.add(wheelDrum);
 
     const wheelPointer = new THREE.Mesh(
-      new THREE.ConeGeometry(0.22, 0.45, 4),
+      new THREE.ConeGeometry(0.24, 0.48, 4),
       new THREE.MeshLambertMaterial({ color: 0xe53935 })
     );
     wheelPointer.rotation.x = -Math.PI / 2;
-    wheelPointer.position.set(0, 0.32, 1.38);
+    wheelPointer.position.set(0, 0.46, 1.34);
     rollerGroup.add(wheelGroup, wheelPointer);
 
     // === 预分配全部 3D 插钉池（盘子2×20 + 木棍2×7 + 地盘2×20 + 拖拽悬浮4 + 飞行动画6） ===
@@ -997,9 +1013,18 @@ export function TactileBoard3D(props: TactileBoard3DProps) {
       if (wheelGroup.visible) {
         const elap = (nowMs - a.wheelStart) / 1000;
         if (a.wheelStart > 0 && elap < 1.1) {
-          const u = elap / 1.1;
+          const u = Math.max(0, Math.min(1, elap / 1.1));
           const ease = 1 - Math.pow(1 - u, 3);
           a.wheelAngle = a.wheelStartAngle + (a.wheelTargetAngle - a.wheelStartAngle) * ease;
+        } else if (a.wheelStart > 0) {
+          a.wheelAngle = a.wheelTargetAngle;
+          a.wheelStart = -1;
+        } else if (p.rollerValue != null) {
+          const wanted = spinnerAngleForValue(p.rollerValue);
+          const curMod = ((a.wheelAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+          if (Math.abs(wanted - curMod) > 0.01) {
+            a.wheelAngle = wanted;
+          }
         }
         wheelDrum.rotation.y = a.wheelAngle;
       }
