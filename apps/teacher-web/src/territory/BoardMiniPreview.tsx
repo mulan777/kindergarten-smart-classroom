@@ -29,7 +29,11 @@ export function BoardMiniPreview({ match, kids, showHeader = false }: BoardMiniP
           <span className={`p-tag ${c0}`}>
             👈 {k0 ? `${k0.animal}${k0.name}` : "左席"} ({p0}格)
           </span>
-          {match.rollerValue != null && <span className="roll-pill">🎲 {match.rollerValue}</span>}
+          {match.rollerValue != null && (
+            <span className="roll-pill">
+              {match.config.roller === "spinner" ? "🎡" : "🎲"} {match.rollerValue}
+            </span>
+          )}
           <span className={`p-tag ${c1}`}>
             ({p1}格) {k1 ? `${k1.animal}${k1.name}` : "右席"} 👉
           </span>

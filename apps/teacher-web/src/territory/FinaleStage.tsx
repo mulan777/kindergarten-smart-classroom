@@ -47,6 +47,16 @@ export function FinaleStage({ lesson, readOnly = false }: FinaleStageProps) {
   const [viewMode, setViewMode] = useState<"honor" | "stairs" | "report">("honor");
   const [unlockedStep, setUnlockedStep] = useState<number>(7);
   const [comparePair, setComparePair] = useState<[number, number]>([7, 5]);
+  const growTimersRef = useRef<number[]>([]);
+
+  function clearGrowTimers() {
+    for (const id of growTimersRef.current) window.clearTimeout(id);
+    growTimersRef.current = [];
+  }
+
+  useEffect(() => {
+    return () => clearGrowTimers();
+  }, []);
 
   const summary = useMemo(() => {
     const all = [
@@ -169,25 +179,33 @@ export function FinaleStage({ lesson, readOnly = false }: FinaleStageProps) {
         comparePair={comparePair}
         onGrowFromOne={() => {
           teacherSound.unlock();
+          clearGrowTimers();
           setUnlockedStep(0);
           for (let i = 1; i <= 7; i += 1) {
-            window.setTimeout(() => {
-              setUnlockedStep(i);
-              teacherSound.sfxHolePlug(i);
-            }, i * 380);
+            growTimersRef.current.push(
+              window.setTimeout(() => {
+                setUnlockedStep(i);
+                teacherSound.sfxHolePlug(i);
+              }, i * 380)
+            );
           }
         }}
         onPickNumber={(n) => {
+          clearGrowTimers();
           teacherSound.sfxPop(n);
           setUnlockedStep(7);
           setComparePair((prev) => [prev[1], n]);
         }}
         onPresetPair={(a, b) => {
+          clearGrowTimers();
           teacherSound.sfxReveal();
           setUnlockedStep(7);
           setComparePair([a, b]);
         }}
-        onBackHonor={() => setViewMode("honor")}
+        onBackHonor={() => {
+          clearGrowTimers();
+          setViewMode("honor");
+        }}
         readOnly={readOnly}
       />
     );

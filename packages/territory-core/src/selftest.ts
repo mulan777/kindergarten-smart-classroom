@@ -68,6 +68,18 @@ for (let i = 1; i >= 0; i -= 1) {
 assert.equal(plantedOf(m1.sides[0]), 4);
 assert.equal(replayBoardAt(m1, m1.timeline.length).plantedCount[0], 4);
 
+// 验证填满全部 20 孔触发自动终局时，胜方木盘余量必须归零（不能残余 maxRoll 颗）
+let mFull = m1;
+for (let h = 0; h < 20; h += 1) {
+  if (!mFull.sides[0].holes[h]) {
+    mFull = reduceMatch(mFull, { type: "move_peg", side: 0, from: { zone: "dish" }, to: { zone: "hole", index: h } }, { now: tick(), rng: Math.random, kids: lesson.kids }).state;
+  }
+}
+assert.equal(mFull.phase, "finished");
+assert.equal(plantedOf(mFull.sides[0]), 20);
+assert.equal(mFull.sides[0].dishCount, 0);
+assert.equal(replayBoardAt(mFull, mFull.timeline.length).dishCount[0], 0);
+
 // 抽签 + 平板实时签到 -> 第二局直接进入 play 无需再弹选人框！
 lesson.matches[1] = m1;
 lesson = drawLottery(lesson, Math.random, tick());

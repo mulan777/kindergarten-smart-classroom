@@ -232,13 +232,13 @@ export function ReviewAndReport({
   const lineDiff = Math.abs(lineNums[0] - lineNums[1]);
 
   const bannerText = playing
-    ? `🎬 第 ${step}/${totalSteps} 步：${describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方")}`
+    ? `🎬 第 ${step}/${totalSteps} 步：${describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方", activeMatch.config.roller)}`
     : alignCompare
       ? p0 === p1
         ? `✨ 已按列对齐：两块地盘一样大（都是 ${p0} 格）！`
         : `✨ 已按列对齐！发光插钉多出 ${diff} 格 → ${p0 > p1 ? k0?.name ?? "左方" : k1?.name ?? "右方"}占的地盘更大！`
       : step < totalSteps
-        ? `回放定格（第 ${step}/${totalSteps} 步）：${describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方")}`
+        ? `回放定格（第 ${step}/${totalSteps} 步）：${describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方", activeMatch.config.roller)}`
         : `${activeMatch.tablet}号平板真实底板（可点下方「▶ 回放全过程」或「✨ 排队对齐比地盘」）`;
 
   return (
@@ -262,10 +262,10 @@ export function ReviewAndReport({
 
         <div className="th-3d-hud-top">
           <div className="th-demo-score">
-            <span className="pill red">
+            <span className={`pill ${snap.colors[0]}`}>
               👈 {k0 ? `${k0.animal} ${k0.name}` : "左方"}：地盘 <b>{p0}</b> 格（盘剩 {snap.dishCount[0]}）
             </span>
-            <span className="pill yellow">
+            <span className={`pill ${snap.colors[1]}`}>
               {k1 ? `${k1.animal} ${k1.name}` : "右方"}：地盘 <b>{p1}</b> 格（盘剩 {snap.dishCount[1]}） 👉
             </span>
           </div>

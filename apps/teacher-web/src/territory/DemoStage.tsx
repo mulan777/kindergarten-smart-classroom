@@ -454,6 +454,7 @@ export function DemoStage({
   // ==================== 自由拖拽真示范操作 ====================
   function switchRoller(next: RollerKind) {
     teacherSound.unlock();
+    clearRuleTimers();
     setRoller(next);
     setNextForcedRoll(null);
     setAlignCompare(false);
@@ -467,6 +468,7 @@ export function DemoStage({
 
   function resetBoard() {
     teacherSound.unlock();
+    clearRuleTimers();
     setNextForcedRoll(null);
     setAlignCompare(false);
     const fresh = makeFreshDemoMatch(roller, pegsPerSide);
@@ -476,39 +478,43 @@ export function DemoStage({
 
   function handleRoll(bySide: SideIndex | null, explicitForced?: number) {
     teacherSound.unlock();
+    clearRuleTimers();
     const forced = explicitForced ?? nextForcedRoll ?? undefined;
     if (nextForcedRoll != null) setNextForcedRoll(null);
 
+    const cur = matchRef.current;
     const res = reduceMatch(
-      demoMatch,
+      cur,
       { type: "roll", bySide, forcedValue: forced },
       { now: Date.now(), rng: Math.random, kids: [] }
     );
     matchRef.current = res.state;
     setDemoMatch(res.state);
 
-    if (roller === "dice") {
+    const rollerKind = cur.config.roller;
+    if (rollerKind === "dice") {
       teacherSound.sfxDiceClatter();
     } else {
       for (let i = 0; i < 6; i += 1) {
-        window.setTimeout(() => teacherSound.sfxTick(i), i * 115);
+        later(i * 115, () => teacherSound.sfxTick(i));
       }
     }
     const val = res.state.rollerValue;
     if (val != null) {
-      const delay = roller === "spinner" ? 950 : 620;
-      window.setTimeout(() => {
-        const prefix: VoiceKey = roller === "spinner" ? "spun_prefix" : "rolled_prefix";
+      const delay = rollerKind === "spinner" ? 950 : 620;
+      later(delay, () => {
+        const prefix: VoiceKey = rollerKind === "spinner" ? "spun_prefix" : "rolled_prefix";
         const nk = numberVoiceKey(val);
         teacherSound.speakKeys(nk ? [prefix, nk] : [prefix]);
-      }, delay);
+      });
     }
   }
 
   function handleMovePeg(side: SideIndex, from: PegZone, to: PegZone) {
     teacherSound.unlock();
+    const cur = matchRef.current;
     const res = reduceMatch(
-      demoMatch,
+      cur,
       { type: "move_peg", side, from, to },
       { now: Date.now(), rng: Math.random, kids: [] }
     );
@@ -527,7 +533,7 @@ export function DemoStage({
     } else if (to.zone === "dish") {
       teacherSound.sfxReturnDish();
     }
-    if (res.state.phase === "finished" && demoMatch.phase !== "finished") {
+    if (res.state.phase === "finished" && cur.phase !== "finished") {
       teacherSound.sfxFanfare();
       teacherSound.speakKeys(["final_start"]);
     }
@@ -538,6 +544,8 @@ export function DemoStage({
   const p1Local = demoMatch.sides[1].holes.filter(Boolean).length;
   const s0Local = demoMatch.sides[0].stickSlots.filter(Boolean).length;
   const s1Local = demoMatch.sides[1].stickSlots.filter(Boolean).length;
+  const c0Label = demoMatch.sides[0].color === "red" ? "红" : "黄";
+  const c1Label = demoMatch.sides[1].color === "red" ? "红" : "黄";
 
   let practiceGuideText = "请一位小朋友上台，和老师一左一右商量谁先掷，直接点顶部小碟掷骰子、从两侧木盘拖插钉！";
   if (p0Local >= demoMatch.config.pegsPerSide || p1Local >= demoMatch.config.pegsPerSide) {
@@ -546,7 +554,7 @@ export function DemoStage({
     practiceGuideText =
       s0Local === s1Local
         ? `木棍两边都是 ${s0Local} 颗（一样多）！问问全班怎么办？→ 都不插，各自把插钉拖回旁边自己的盘子里！`
-        : `左红 ${s0Local} 颗 vs 右黄 ${s1Local} 颗！请全班看谁多？→ 多的一方拖进自己地盘孔里，少的一方拖回旁边盘子！`;
+        : `左${c0Label} ${s0Local} 颗 vs 右${c1Label} ${s1Local} 颗！请全班看谁多？→ 多的一方拖进自己地盘孔里，少的一方拖回旁边盘子！`;
   } else if (demoMatch.rollerValue != null) {
     practiceGuideText = `刚${roller === "spinner" ? "转到了" : "掷出了"}数字 ${demoMatch.rollerValue}！请从旁边的木盘里拖出 ${demoMatch.rollerValue} 颗插钉摆到中间木棍旁！`;
   }
@@ -657,8 +665,8 @@ export function DemoStage({
             </div>
           )}
 
-          <span className="pill red">
-            👈 派派(红)：盘剩 {active.dishCount[0]} · 地盘 <b>{p0}</b>/{active.pegsPerSide}
+          <span className={`pill ${active.colors[0]}`}>
+            👈 派派({active.colors[0] === "red" ? "红" : "黄"})：盘剩 {active.dishCount[0]} · 地盘 <b>{p0}</b>/{active.pegsPerSide}
           </span>
           <span
             className="pill center-roll"
@@ -667,8 +675,8 @@ export function DemoStage({
             {active.roller === "spinner" ? "🎡 共用转盘" : "🎲 共用骰子"}
             {active.rollerValue != null ? `：${active.rollerValue}` : subMode === "practice" ? "（点小碟掷）" : ""}
           </span>
-          <span className="pill yellow">
-            麦麦(黄)：盘剩 {active.dishCount[1]} · 地盘 <b>{p1}</b>/{active.pegsPerSide} 👉
+          <span className={`pill ${active.colors[1]}`}>
+            麦麦({active.colors[1] === "red" ? "红" : "黄"})：盘剩 {active.dishCount[1]} · 地盘 <b>{p1}</b>/{active.pegsPerSide} 👉
           </span>
         </div>
 

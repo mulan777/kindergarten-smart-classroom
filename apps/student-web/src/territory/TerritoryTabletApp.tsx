@@ -115,6 +115,18 @@ export default function TerritoryTabletApp() {
     };
   }, []);
 
+  const applyServerView = (next: TabletView) => {
+    setView(next);
+    if (typeof next.serverTime === "number") {
+      setServerTimeOffset(next.serverTime - Date.now());
+    }
+    if (next.lotteryPair) {
+      setLocalCheckIn([Boolean(next.lotteryPair.checkedIn?.[0]), Boolean(next.lotteryPair.checkedIn?.[1])]);
+    } else {
+      setLocalCheckIn([false, false]);
+    }
+  };
+
   useEffect(() => {
     const socket = io(`${getApiBase()}/territory`, {
       transports: ["websocket", "polling"],
@@ -123,16 +135,6 @@ export default function TerritoryTabletApp() {
       reconnectionDelayMax: 3500
     });
     socketRef.current = socket;
-
-    const applyView = (next: TabletView) => {
-      setView(next);
-      if (typeof next.serverTime === "number") {
-        setServerTimeOffset(next.serverTime - Date.now());
-      }
-      if (next.lotteryPair) {
-        setLocalCheckIn(next.lotteryPair.checkedIn ?? [false, false]);
-      }
-    };
 
     const tryAutoRejoin = () => {
       socket.emit("tablet:watch_locks", {}, (res: { tabletLocks?: Record<number, TabletLockInfo> }) => {
@@ -152,7 +154,7 @@ export default function TerritoryTabletApp() {
           }) => {
             if (res?.tabletLocks) setTabletLocks(res.tabletLocks);
             if (res?.ok && res.view) {
-              applyView(res.view);
+              applyServerView(res.view);
               setLockNotice(null);
             } else if (res?.code === "TABLET_OCCUPIED") {
               setPickingTablet(true);
@@ -178,7 +180,7 @@ export default function TerritoryTabletApp() {
       setTabletLocks(locks);
     });
     socket.on("server:tablet_view", (next: TabletView) => {
-      applyView(next);
+      applyServerView(next);
     });
     socket.on("server:tablet_kicked", (payload: { tablet: number; reason?: string }) => {
       setTablet(null);
@@ -260,7 +262,7 @@ export default function TerritoryTabletApp() {
           setTablet(n);
           setPickingTablet(false);
           setLockNotice(null);
-          if (res.view) setView(res.view);
+          if (res.view) applyServerView(res.view);
           sound.sfxPop(2);
         } else {
           sound.sfxGentleOops();
@@ -272,19 +274,26 @@ export default function TerritoryTabletApp() {
     );
   }
 
-  // 所有页面统一需老师长按左上角 2.8 秒才打开换号界面，彻底防止孩子误触改掉 1-8 号！
+  // 老师长按左上角 1.5 秒（或点击“退出/换号”确认）打开 1–8 号平板设置与缓存刷新页
   function startHoldOpenPicker() {
+    cancelHoldOpenPicker();
     switchHoldTimer.current = window.setTimeout(() => {
       setLockNotice(null);
       setPickingTablet(true);
       socketRef.current?.emit("tablet:watch_locks");
-    }, 2800);
+    }, 1500);
   }
   function cancelHoldOpenPicker() {
     if (switchHoldTimer.current != null) {
       window.clearTimeout(switchHoldTimer.current);
       switchHoldTimer.current = null;
     }
+  }
+
+  function openTeacherMenuFromBoard() {
+    setLockNotice(null);
+    setPickingTablet(true);
+    socketRef.current?.emit("tablet:watch_locks");
   }
 
   function releaseAndSwitch() {
@@ -320,7 +329,7 @@ export default function TerritoryTabletApp() {
       "tablet:action",
       { tablet, action },
       (res: { ok?: boolean; view?: TabletView; error?: string }) => {
-        if (res?.view) setView(res.view);
+        if (res?.view) applyServerView(res.view);
         if (res && !res.ok) {
           onDone?.(false, res.error, res.view);
         } else {
@@ -458,6 +467,8 @@ export default function TerritoryTabletApp() {
         onAction={sendAction}
         onHoldSwitchStart={startHoldOpenPicker}
         onHoldSwitchCancel={cancelHoldOpenPicker}
+        onOpenTeacherSettings={openTeacherMenuFromBoard}
+        onReloadLatest={forceReloadLatest}
       />
     );
   }
@@ -466,8 +477,8 @@ export default function TerritoryTabletApp() {
   if (view?.stage === "lottery" && view.lotteryPair) {
     const k0 = findKid(view, view.lotteryPair.kidIds[0]);
     const k1 = findKid(view, view.lotteryPair.kidIds[1]);
-    const c0 = localCheckIn[0] || view.lotteryPair.checkedIn?.[0];
-    const c1 = localCheckIn[1] || view.lotteryPair.checkedIn?.[1];
+    const c0 = localCheckIn[0];
+    const c1 = localCheckIn[1];
 
     return (
       <div className="t-sidebyside-lottery" onPointerDown={() => sound.unlock()}>
@@ -478,14 +489,36 @@ export default function TerritoryTabletApp() {
             onPointerDown={startHoldOpenPicker}
             onPointerUp={cancelHoldOpenPicker}
             onPointerLeave={cancelHoldOpenPicker}
-            title="老师长按 3 秒可切换平板编号"
+            onPointerCancel={cancelHoldOpenPicker}
+            title="老师长按 1.5 秒可切换平板编号"
           >
             <span className={`t-dot ${connected ? "on" : "off"}`} />
             🎡 {tablet}号平板 · 挑战 7 以内大转盘
           </button>
-          <button type="button" className="t-tablet-pill" onClick={toggleMute}>
-            {muted ? "🔇 已静音" : "🔊 语音已开"}
-          </button>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button type="button" className="t-tablet-pill" onClick={toggleMute}>
+              {muted ? "🔇 已静音" : "🔊 语音已开"}
+            </button>
+            <button
+              type="button"
+              className="t-tablet-pill"
+              onClick={() => forceReloadLatest()}
+              title="清理旧缓存并刷新到最新版本"
+            >
+              🔄 刷新缓存
+            </button>
+            <button
+              type="button"
+              className="t-tablet-pill"
+              onClick={() => {
+                if (window.confirm(`【老师操作】确定退出 ${tablet} 号平板、返回选号与设置页吗？`)) {
+                  openTeacherMenuFromBoard();
+                }
+              }}
+            >
+              🚪 退出/换号
+            </button>
+          </div>
         </div>
 
         <div className="t-lottery-columns">
@@ -552,14 +585,38 @@ export default function TerritoryTabletApp() {
           onPointerDown={startHoldOpenPicker}
           onPointerUp={cancelHoldOpenPicker}
           onPointerLeave={cancelHoldOpenPicker}
-          title="老师长按 3 秒可切换平板编号"
+          onPointerCancel={cancelHoldOpenPicker}
+          title="老师长按 1.5 秒可切换平板编号"
         >
           <span className={`t-dot ${connected ? "on" : "off"}`} />
           {tablet}号平板 {connected ? "已就绪" : "连接中…"}
         </button>
-        <button type="button" className="t-tablet-pill" onClick={toggleMute}>
-          {muted ? "🔇 已静音" : "🔊 语音已开"}
-        </button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <button type="button" className="t-tablet-pill" onClick={toggleMute}>
+            {muted ? "🔇 已静音" : "🔊 语音已开"}
+          </button>
+          <button
+            type="button"
+            className="t-tablet-pill"
+            onClick={(e) => {
+              e.stopPropagation();
+              forceReloadLatest();
+            }}
+            title="清理旧缓存并刷新到最新版本"
+          >
+            🔄 刷新缓存
+          </button>
+          <button
+            type="button"
+            className="t-tablet-pill"
+            onClick={(e) => {
+              e.stopPropagation();
+              openTeacherMenuFromBoard();
+            }}
+          >
+            🚪 退出/换号
+          </button>
+        </div>
       </div>
 
       <div className="t-wait-card">

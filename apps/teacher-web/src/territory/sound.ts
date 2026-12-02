@@ -42,6 +42,7 @@ class TeacherSoundManager {
   private muted = false;
   private currentSource: AudioBufferSourceNode | null = null;
   private currentAudio: HTMLAudioElement | null = null;
+  private abortCurrentPlay: (() => void) | null = null;
   private queue: string[] = [];
   private playing = false;
   private playGen = 0;
@@ -189,6 +190,11 @@ class TeacherSoundManager {
     this.playGen += 1;
     this.queue = [];
     this.playing = false;
+    if (this.abortCurrentPlay) {
+      const abort = this.abortCurrentPlay;
+      this.abortCurrentPlay = null;
+      abort();
+    }
     if (this.currentSource) {
       try {
         this.currentSource.onended = null;
@@ -288,17 +294,18 @@ class TeacherSoundManager {
           src.connect(this.voiceGain!);
           this.currentSource = src;
           let done = false;
+          let guard = 0;
           const finish = () => {
             if (done) return;
             done = true;
+            if (guard) window.clearTimeout(guard);
+            if (this.abortCurrentPlay === finish) this.abortCurrentPlay = null;
             if (this.currentSource === src) this.currentSource = null;
             resolve();
           };
-          const guard = window.setTimeout(finish, Math.ceil(buf.duration * 1000) + 1500);
-          src.onended = () => {
-            window.clearTimeout(guard);
-            finish();
-          };
+          this.abortCurrentPlay = finish;
+          guard = window.setTimeout(finish, Math.ceil(buf.duration * 1000) + 1500);
+          src.onended = finish;
           src.start(0);
         });
         return;
@@ -310,13 +317,17 @@ class TeacherSoundManager {
       const audio = new Audio(url);
       this.currentAudio = audio;
       let done = false;
+      let guard = 0;
       const finish = () => {
         if (done) return;
         done = true;
+        if (guard) window.clearTimeout(guard);
+        if (this.abortCurrentPlay === finish) this.abortCurrentPlay = null;
         if (this.currentAudio === audio) this.currentAudio = null;
         resolve();
       };
-      const guard = window.setTimeout(() => {
+      this.abortCurrentPlay = finish;
+      guard = window.setTimeout(() => {
         try {
           audio.pause();
         } catch {
@@ -324,20 +335,11 @@ class TeacherSoundManager {
         }
         finish();
       }, 15000);
-      audio.onended = () => {
-        window.clearTimeout(guard);
-        finish();
-      };
-      audio.onerror = () => {
-        window.clearTimeout(guard);
-        finish();
-      };
+      audio.onended = finish;
+      audio.onerror = finish;
       const p = audio.play();
       if (p && typeof p.catch === "function") {
-        p.catch(() => {
-          window.clearTimeout(guard);
-          finish();
-        });
+        p.catch(() => finish());
       }
     });
   }

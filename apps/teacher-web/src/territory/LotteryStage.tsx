@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { findKid, type LessonState } from "@smart-classroom/territory-core";
 import { Lottery3DCanvas } from "./Lottery3DCanvas";
 import { teacherSound } from "./sound";
@@ -12,16 +12,25 @@ interface LotteryStageProps {
 }
 
 export function LotteryStage({ lesson, onDraw, onSwap, onStartGame2, readOnly = false }: LotteryStageProps) {
-  const [spinning, setSpinning] = useState(false);
-  const [showCards, setShowCards] = useState(Boolean(lesson.lottery));
-  const [selectedKid, setSelectedKid] = useState<string | null>(null);
   const drawNo = lesson.lottery?.drawNo ?? 0;
+  const [spinning, setSpinning] = useState(false);
+  const [showCards, setShowCards] = useState(drawNo > 0);
+  const [selectedKid, setSelectedKid] = useState<string | null>(null);
+  // 记录已展示过的签次，避免切回「⑤ 抽签签到」或刷新页面时重复空转重播抽签语音
+  const seenDrawNoRef = useRef<number>(drawNo);
 
   useEffect(() => {
     if (drawNo === 0) {
+      seenDrawNoRef.current = 0;
+      setSpinning(false);
       setShowCards(false);
       return;
     }
+    if (drawNo === seenDrawNoRef.current) {
+      setShowCards(true);
+      return;
+    }
+    seenDrawNoRef.current = drawNo;
     setSpinning(true);
     setShowCards(false);
     setSelectedKid(null);

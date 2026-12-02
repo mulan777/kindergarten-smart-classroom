@@ -430,7 +430,7 @@ export function replayBoardAt(match: MatchState, step: number): ReplayBoardSnaps
       else if (ev.to.zone === "hole") holes[s][ev.to.index] = true;
 
       const remHoles = Math.max(0, pegs - countTrue(holes[s]));
-      const cap = Math.max(remHoles, match.config.maxRoll);
+      const cap = remHoles === 0 ? 0 : Math.max(remHoles, match.config.maxRoll);
       dishCount[s] = Math.max(0, cap - countTrue(stickSlots[s]));
     }
   }
@@ -497,7 +497,9 @@ function refreshDishSupply(state: MatchState) {
   for (const sIdx of [0, 1] as SideIndex[]) {
     const s = state.sides[sIdx];
     const remainingHoles = Math.max(0, state.config.pegsPerSide - plantedOf(s));
-    const capacity = Math.max(remainingHoles, state.config.maxRoll);
+    // 插满全部地盘孔（remainingHoles === 0）时木盘必须归零，符合“一方盘子用完即结束”的规则；
+    // 未满时至少保留 maxRoll 颗防残局死锁
+    const capacity = remainingHoles === 0 ? 0 : Math.max(remainingHoles, state.config.maxRoll);
     s.dishCount = Math.max(0, capacity - stickOf(s));
   }
 }
@@ -663,6 +665,7 @@ export function reduceMatch(prev: MatchState, action: MatchAction, ctx: ReduceCo
     case "finish_game": {
       if (state.phase === "finished") break;
       returnAllStickToDish(state, now);
+      refreshDishSupply(state);
       state.phase = "finished";
       state.endedBy = plantedOf(state.sides[0]) >= state.config.pegsPerSide || plantedOf(state.sides[1]) >= state.config.pegsPerSide ? "pegs" : "kid";
       state.winner = territoryWinner(state);
@@ -692,6 +695,7 @@ export function reduceMatch(prev: MatchState, action: MatchAction, ctx: ReduceCo
     case "t_clear_stick": {
       if (state.phase === "play") {
         returnAllStickToDish(state, now);
+        refreshDishSupply(state);
         syncDerivedAnalysis(state, now);
         checkAutoFinish(state, now);
       }
@@ -701,6 +705,7 @@ export function reduceMatch(prev: MatchState, action: MatchAction, ctx: ReduceCo
     case "t_end": {
       if (state.phase === "finished") break;
       returnAllStickToDish(state, now);
+      refreshDishSupply(state);
       state.phase = "finished";
       state.endedBy = "teacher";
       state.winner = territoryWinner(state);

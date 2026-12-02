@@ -33,6 +33,8 @@ interface TerritoryBoardProps {
   onAction: (action: KidAction, onDone?: (ok: boolean, err?: string, latestView?: TabletView) => void) => void;
   onHoldSwitchStart: () => void;
   onHoldSwitchCancel: () => void;
+  onOpenTeacherSettings?: () => void;
+  onReloadLatest?: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -63,11 +65,14 @@ export function TerritoryBoard({
   onToggleMute,
   onAction,
   onHoldSwitchStart,
-  onHoldSwitchCancel
+  onHoldSwitchCancel,
+  onOpenTeacherSettings,
+  onReloadLatest
 }: TerritoryBoardProps) {
   const [optMatch, setOptMatch] = useState<MatchState>(match);
   const [toast, setToast] = useState<string | null>(null);
   const [alignFinished, setAlignFinished] = useState(false);
+  const [showExitMenu, setShowExitMenu] = useState(false);
   const [remSec, setRemSec] = useState<number>(timer.remainingSec);
   const [audioReady, setAudioReady] = useState<boolean>(() => sound.isReady());
 
@@ -76,23 +81,40 @@ export function TerritoryBoard({
     return sound.onReady(() => setAudioReady(true));
   }, []);
 
+  const optMatchRef = useRef<MatchState>(match);
+  optMatchRef.current = optMatch;
   const inFlightRef = useRef<number>(0);
   const rollCooldownUntilRef = useRef<number>(0);
+  const rollTimersRef = useRef<number[]>([]);
   const lastPhaseRef = useRef<string>("");
   const lastCurtainRef = useRef<string>(timer.curtain);
+
+  function clearRollTimers() {
+    for (const id of rollTimersRef.current) window.clearTimeout(id);
+    rollTimersRef.current = [];
+  }
+
+  useEffect(() => {
+    return () => clearRollTimers();
+  }, []);
 
   // 当没有本地在途动作（或更换对局 / 老师强制终局）时，平滑对齐服务器权威状态，避免连拖回弹闪烁！
   useEffect(() => {
     setOptMatch((prev) => {
       if (prev.matchId !== match.matchId) {
         inFlightRef.current = 0;
+        clearRollTimers();
         setAlignFinished(false);
+        optMatchRef.current = match;
         return match;
       }
       if (match.phase === "finished" && prev.phase !== "finished") {
+        clearRollTimers();
+        optMatchRef.current = match;
         return match;
       }
       if (inFlightRef.current === 0 && match.version >= prev.version) {
+        optMatchRef.current = match;
         return match;
       }
       return prev;
@@ -119,9 +141,12 @@ export function TerritoryBoard({
   useEffect(() => {
     if (timer.curtain === lastCurtainRef.current) return;
     lastCurtainRef.current = timer.curtain;
+    if (timer.curtain !== "none") {
+      clearRollTimers();
+    }
     if (timer.curtain === "timeup") {
       sound.sfxFanfare();
-      sound.speakKeys(["review_start"]);
+      sound.speakKeys(["timeup_curtain"]);
     }
   }, [timer.curtain]);
 
@@ -164,18 +189,19 @@ export function TerritoryBoard({
       return;
     }
 
+    const curMatch = optMatchRef.current;
     let action = rawAction;
     if (rawAction.type === "roll") {
       const nowMs = Date.now();
       if (nowMs < rollCooldownUntilRef.current) return;
-      const animDur = optMatch.config.roller === "spinner" ? 1150 : 760;
+      const animDur = curMatch.config.roller === "spinner" ? 1150 : 760;
       rollCooldownUntilRef.current = nowMs + animDur;
 
-      const val = rawAction.forcedValue ?? secureRandomInt(optMatch.config.maxRoll);
+      const val = rawAction.forcedValue ?? secureRandomInt(curMatch.config.maxRoll);
       action = { type: "roll", bySide: rawAction.bySide ?? null, forcedValue: val };
     }
 
-    const res = reduceMatch(optMatch, action, {
+    const res = reduceMatch(curMatch, action, {
       now: Date.now(),
       rng: Math.random,
       kids,
@@ -187,25 +213,30 @@ export function TerritoryBoard({
       return;
     }
 
-    // 0.00ms 立即更新本地 3D 棋盘（包括 roll！）
+    // 0.00ms 同步写入 ref 与 state，防止双人同帧多指拖拽互相覆盖！
+    optMatchRef.current = res.state;
     setOptMatch(res.state);
 
     if (action.type === "roll") {
+      clearRollTimers();
       const val = res.state.rollerValue;
-      if (optMatch.config.roller === "dice") {
+      const rollerKind = curMatch.config.roller;
+      if (rollerKind === "dice") {
         sound.sfxDiceClatter();
       } else {
         for (let i = 0; i < 6; i += 1) {
-          window.setTimeout(() => sound.sfxTick(i), i * 110);
+          rollTimersRef.current.push(window.setTimeout(() => sound.sfxTick(i), i * 110));
         }
       }
       if (val != null) {
-        const delay = optMatch.config.roller === "spinner" ? 900 : 560;
-        window.setTimeout(() => {
-          const prefix: VoiceKey = optMatch.config.roller === "spinner" ? "spun_prefix" : "rolled_prefix";
-          const nk = numberVoiceKey(val);
-          sound.speakKeys(nk ? [prefix, nk] : [prefix]);
-        }, delay);
+        const delay = rollerKind === "spinner" ? 900 : 560;
+        rollTimersRef.current.push(
+          window.setTimeout(() => {
+            const prefix: VoiceKey = rollerKind === "spinner" ? "spun_prefix" : "rolled_prefix";
+            const nk = numberVoiceKey(val);
+            sound.speakKeys(nk ? [prefix, nk] : [prefix]);
+          }, delay)
+        );
       }
     } else if (action.type === "move_peg") {
       if (action.to.zone === "stick") {
@@ -228,7 +259,7 @@ export function TerritoryBoard({
         sound.sfxReturnDish();
       }
     } else if (action.type === "pick_kid") {
-      if (res.state.phase === "play" && optMatch.phase === "seat") {
+      if (res.state.phase === "play" && curMatch.phase === "seat") {
         sound.sfxFanfare();
       } else {
         sound.sfxHolePlug(3);
@@ -250,8 +281,12 @@ export function TerritoryBoard({
       if (!ok) {
         sound.sfxGentleOops();
         if (err) setToast(err);
-        if (latestView?.match) setOptMatch(latestView.match);
+        if (latestView?.match) {
+          optMatchRef.current = latestView.match;
+          setOptMatch(latestView.match);
+        }
       } else if (inFlightRef.current === 0 && latestView?.match) {
+        optMatchRef.current = latestView.match;
         setOptMatch(latestView.match);
       }
     });
@@ -323,10 +358,12 @@ export function TerritoryBoard({
             onPointerDown={onHoldSwitchStart}
             onPointerUp={onHoldSwitchCancel}
             onPointerLeave={onHoldSwitchCancel}
-            title="老师长按 3 秒切换平板编号"
+            onPointerCancel={onHoldSwitchCancel}
+            onClick={() => setShowExitMenu(true)}
+            title="点击打开老师退出/刷新菜单，或长按 1.5 秒直接换号"
           >
             <span className={`t-dot ${connected ? "on" : "off"}`} />
-            {optMatch.tablet}号
+            {optMatch.tablet}号 🚪
           </button>
 
           {timer.status === "running" && (
@@ -523,6 +560,60 @@ export function TerritoryBoard({
             <p className="curtain-sub">
               你们这盘棋已经帮你们完整保存好啦（{kid0?.name ?? "左边"} <b>{planted0}</b> 格 : <b>{planted1}</b> 格 {kid1?.name ?? "右边"}）！
             </p>
+            <div style={{ marginTop: 14, display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+              {onReloadLatest && (
+                <button type="button" className="t-mini-btn" onClick={onReloadLatest}>
+                  🔄 刷新最新缓存
+                </button>
+              )}
+              {onOpenTeacherSettings && (
+                <button type="button" className="t-mini-btn" onClick={onOpenTeacherSettings}>
+                  🚪 退出返回选号页
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* === 老师快捷退出 / 刷新缓存确认弹层（两步确认防孩子误触） === */}
+      {showExitMenu && (
+        <div className="t-curtain-backdrop" onClick={() => setShowExitMenu(false)}>
+          <div className="t-curtain-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="curtain-icon">👩‍🏫</div>
+            <h2>{optMatch.tablet}号平板 · 老师管理菜单</h2>
+            <p className="curtain-sub">
+              可一键清理旧缓存并拉取最新页面（保留当前 {optMatch.tablet} 号平板绑定），或退出返回 1–8 号平板设置页。
+            </p>
+            <div style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 10 }}>
+              {onReloadLatest && (
+                <button
+                  type="button"
+                  className="t-big-btn primary"
+                  onClick={() => {
+                    setShowExitMenu(false);
+                    onReloadLatest();
+                  }}
+                >
+                  🔄 刷新缓存到最新版本（保留 {optMatch.tablet} 号）
+                </button>
+              )}
+              {onOpenTeacherSettings && (
+                <button
+                  type="button"
+                  className="t-big-btn secondary"
+                  onClick={() => {
+                    setShowExitMenu(false);
+                    onOpenTeacherSettings();
+                  }}
+                >
+                  🚪 退出返回 1–8 号平板选择页
+                </button>
+              )}
+              <button type="button" className="t-mini-btn" onClick={() => setShowExitMenu(false)}>
+                ✕ 继续当前游戏
+              </button>
+            </div>
           </div>
         </div>
       )}

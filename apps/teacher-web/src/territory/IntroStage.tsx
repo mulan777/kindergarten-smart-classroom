@@ -268,6 +268,7 @@ export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) 
   const lastTRef = useRef(0);
   const audioRef = useRef<FilmAudio>(new FilmAudio());
   const tapIdRef = useRef(0);
+  const loadTimerRef = useRef<number | null>(null);
 
   function setStatusBoth(s: Status) {
     statusRef.current = s;
@@ -349,6 +350,10 @@ export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) 
     raf = requestAnimationFrame(loop);
 
     return () => {
+      if (loadTimerRef.current != null) {
+        window.clearInterval(loadTimerRef.current);
+        loadTimerRef.current = null;
+      }
       cancelAnimationFrame(raf);
       ro.disconnect();
       audio.dispose();
@@ -370,6 +375,10 @@ export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) 
   function playFrom(t: number) {
     teacherSound.unlock();
     teacherSound.stopVoice();
+    if (loadTimerRef.current != null) {
+      window.clearInterval(loadTimerRef.current);
+      loadTimerRef.current = null;
+    }
     const a = audioRef.current;
     a.ensure();
     seek(t);
@@ -379,13 +388,19 @@ export function IntroStage({ onNextToDemo, readOnly = false }: IntroStageProps) 
     }
     setStatusBoth("loading");
     const startedAt = performance.now();
-    const timer = window.setInterval(() => {
+    loadTimerRef.current = window.setInterval(() => {
       if (statusRef.current !== "loading") {
-        window.clearInterval(timer);
+        if (loadTimerRef.current != null) {
+          window.clearInterval(loadTimerRef.current);
+          loadTimerRef.current = null;
+        }
         return;
       }
       if (a.ready || performance.now() - startedAt > 6000) {
-        window.clearInterval(timer);
+        if (loadTimerRef.current != null) {
+          window.clearInterval(loadTimerRef.current);
+          loadTimerRef.current = null;
+        }
         seek(t);
         setStatusBoth("playing");
       }

@@ -10,6 +10,7 @@ import {
   type MatchAlert,
   type MatchPhase,
   type MatchState,
+  type RollerKind,
   type TabletLockInfo,
   type TeacherMatchAction,
   type TeacherTimerAction
@@ -51,10 +52,15 @@ function fmtClock(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
-export function describeGridEvent(ev: GridEvent | null, k0Name: string, k1Name: string): string {
+export function describeGridEvent(
+  ev: GridEvent | null,
+  k0Name: string,
+  k1Name: string,
+  roller: RollerKind = "dice"
+): string {
   if (!ev) return "开局初始状态（插钉均在两侧木盘内）";
   if (ev.kind === "swap_colors") return "双方互换了红黄插钉颜色";
-  if (ev.kind === "roll") return `掷出了数字 ${ev.value}`;
+  if (ev.kind === "roll") return `${roller === "spinner" ? "转到了" : "掷出了"}数字 ${ev.value}`;
   const who = ev.side === 0 ? `左席 ${k0Name}` : `右席 ${k1Name}`;
   const fmtZone = (z: typeof ev.from) => {
     if (z.zone === "dish") return "侧边木盘";
@@ -378,7 +384,7 @@ function ZoomReplayModal({
             {match.tablet}号平板 · {k0?.name ?? "左席"} vs {k1?.name ?? "右席"}（{PHASE_LABEL[match.phase]}）
           </h2>
           <div className="th-step-desc">
-            {describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方")}
+            {describeGridEvent(snap.lastEvent, k0?.name ?? "左方", k1?.name ?? "右方", match.config.roller)}
           </div>
         </div>
         <div className="th-hud-group">

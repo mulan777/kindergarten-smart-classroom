@@ -38,7 +38,8 @@ const HOT_KEYS: VoiceKey[] = [
   "turn_spinner",
   "plant_done",
   "final_start",
-  "final_done"
+  "final_done",
+  "timeup_curtain"
 ];
 
 /**
@@ -217,6 +218,7 @@ class SoundManager {
   private readyListeners = new Set<() => void>();
 
   private currentSource: AudioBufferSourceNode | null = null;
+  private abortCurrentPlay: (() => void) | null = null;
   private queue: string[] = [];
   private playing = false;
   private playGen = 0;
@@ -467,6 +469,11 @@ class SoundManager {
     this.playGen += 1;
     this.queue = [];
     this.playing = false;
+    if (this.abortCurrentPlay) {
+      const abort = this.abortCurrentPlay;
+      this.abortCurrentPlay = null;
+      abort();
+    }
     if (this.currentSource) {
       try {
         this.currentSource.onended = null;
@@ -583,41 +590,42 @@ class SoundManager {
         if (gen !== this.playGen || this.muted || !this.voiceAudio) return resolve(false);
         const audio = this.voiceAudio;
         let settled = false;
+        let guard = 0;
         const finish = (ok: boolean) => {
           if (settled) return;
           settled = true;
+          if (guard) window.clearTimeout(guard);
+          if (this.abortCurrentPlay === abortFn) this.abortCurrentPlay = null;
           audio.onended = null;
           audio.onerror = null;
           resolve(ok);
         };
-        const guard = window.setTimeout(() => {
-          try {
-            audio.pause();
-          } catch {
-            // ignore
+        const abortFn = () => finish(true);
+        this.abortCurrentPlay = abortFn;
+        guard = window.setTimeout(() => {
+          if (gen === this.playGen) {
+            try {
+              audio.pause();
+            } catch {
+              // ignore
+            }
           }
           finish(true);
         }, 15000);
 
-        audio.onended = () => {
-          window.clearTimeout(guard);
-          finish(true);
-        };
-        audio.onerror = () => {
-          window.clearTimeout(guard);
-          finish(false);
-        };
+        audio.onended = () => finish(true);
+        audio.onerror = () => finish(false);
         audio.muted = this.muted;
         audio.volume = 1.0;
         audio.src = url;
         const p = audio.play();
         if (p && typeof p.then === "function") {
           p.then(() => {
+            if (gen !== this.playGen) return;
             this.htmlVoiceUnlocked = true;
             this.pendingReplayKeys = null;
             this.notifyReady();
           }).catch(() => {
-            window.clearTimeout(guard);
             finish(false);
           });
         }
