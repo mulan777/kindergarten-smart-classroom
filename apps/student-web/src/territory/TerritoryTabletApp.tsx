@@ -34,6 +34,13 @@ function getOrCreateDeviceId(): string {
 function getApiBase(): string {
   const env = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
   if (env) return env.replace(/\/$/, "");
+  if (
+    window.location.protocol === "file:" ||
+    window.location.protocol === "capacitor:" ||
+    window.location.protocol === "app:"
+  ) {
+    return "https://huaban.huluidc.com";
+  }
   if (window.location.port === "5174" || window.location.port === "5173") {
     return `${window.location.protocol}//${window.location.hostname}:4000`;
   }

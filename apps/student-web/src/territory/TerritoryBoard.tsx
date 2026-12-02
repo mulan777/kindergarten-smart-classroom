@@ -69,6 +69,12 @@ export function TerritoryBoard({
   const [toast, setToast] = useState<string | null>(null);
   const [alignFinished, setAlignFinished] = useState(false);
   const [remSec, setRemSec] = useState<number>(timer.remainingSec);
+  const [audioReady, setAudioReady] = useState<boolean>(() => sound.isReady());
+
+  useEffect(() => {
+    setAudioReady(sound.isReady());
+    return sound.onReady(() => setAudioReady(true));
+  }, []);
 
   const inFlightRef = useRef<number>(0);
   const rollCooldownUntilRef = useRef<number>(0);
@@ -349,7 +355,27 @@ export function TerritoryBoard({
             </>
           )}
 
-          <button type="button" className="t-mini-pill" onClick={onToggleMute}>
+          {!muted && !audioReady && (
+            <button
+              type="button"
+              className="t-roll-quick"
+              onClick={() => {
+                sound.unlockWithChime();
+                setAudioReady(true);
+              }}
+            >
+              🔊 点一下开声音
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="t-mini-pill"
+            onClick={() => {
+              sound.unlock();
+              onToggleMute();
+            }}
+          >
             {muted ? "🔇" : "🔊"}
           </button>
         </div>
