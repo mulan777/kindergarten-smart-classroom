@@ -10,6 +10,7 @@ services:
       NODE_ENV: production
       PORT: 4000
       CLIENT_ORIGIN: "*"
+      HUABAN_ADMIN_PIN: ${HUABAN_ADMIN_PIN:?set HUABAN_ADMIN_PIN in .env}
     volumes:
       - ./apps/api-server/data:/app/apps/api-server/data
     restart: unless-stopped

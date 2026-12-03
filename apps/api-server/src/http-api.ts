@@ -19,7 +19,7 @@ import {
   type Teacher
 } from "./db";
 
-const ADMIN_PIN = process.env.HUABAN_ADMIN_PIN ?? "REDACTED_ADMIN_PIN";
+const ADMIN_PIN = (process.env.HUABAN_ADMIN_PIN ?? "").trim();
 
 function readToken(request: express.Request) {
   const header = String(request.headers["x-teacher-token"] ?? "").trim();
@@ -61,7 +61,7 @@ export function createHttpApi() {
         return;
       }
 
-      const adminOk = Boolean(adminPin) && adminPin === ADMIN_PIN;
+      const adminOk = Boolean(adminPin) && Boolean(ADMIN_PIN) && adminPin === ADMIN_PIN;
       const key = nameKey(name);
       const existing = await findTeacherByKey(key);
 
