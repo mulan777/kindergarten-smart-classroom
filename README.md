@@ -1,47 +1,62 @@
-# 幼儿园智慧课堂 MVP
+# 幼儿园智慧课堂 ·《占地盘》
 
-这是一个数据同步模式的互动课堂 MVP。学生端发送拖拽、放下、提交等操作事件，服务端记录并转发，教师端使用同一套游戏配置、状态机和 SVG 渲染器实时还原 16 个学生的游戏画面。
+面向幼儿园集体教学的实时互动课堂系统：教师在一体机（大屏）发起课堂、控制环节，孩子用平板做触屏操作，服务端实时汇聚全班状态并回放大屏。
 
-## 结构
+## 三端
 
-```text
-apps/
-  api-server       Socket.IO 实时课堂服务
-  teacher-web      一体机教师端
-  student-web      平板学生端
-packages/
-  shared-types     共享类型和水果蔬菜分类配置
-  game-engine      游戏状态机、评分、回放
-  game-renderer    React SVG 游戏渲染器
-```
+| 目录 | 角色 | 说明 |
+| --- | --- | --- |
+| `apps/api-server` | 服务端 | Express + Socket.IO：课堂状态机、学生事件汇聚、登录与课件/历史接口 |
+| `apps/teacher-web` | 操作端（教师一体机） | 开场影片、抽签、占地盘对局、16 宫格监控、讲评报告、课件设计器 |
+| `apps/student-web` | 学生端（平板） | 触屏落子/涂抹、语音音效、一键求助；可打包为安卓 WebView APK |
+
+## 共享包
+
+- `packages/shared-types` —— 跨端类型与游戏配置
+- `packages/game-engine` —— 游戏状态机、评分、回放
+- `packages/game-renderer` —— React SVG 游戏渲染器（分类 / 安全路线 / 排序）
+- `packages/territory-core` —— 《占地盘》规则引擎、课程与语音编排
+
+## 技术栈
+
+| 层 | 选型 |
+| --- | --- |
+| 语言 / 构建 | TypeScript 5.8、Vite 6、pnpm 9 workspace |
+| 前端 | React 19、Three.js 0.174（3D 转盘与触感棋盘）、Web Audio / HTMLAudioElement 音效池 |
+| 实时通信 | Socket.IO 4.8（`teacher:*` / `tablet:*` / `screen:join` 事件） |
+| 后端 | Express 4、PostgreSQL（`pg`，教师账号与班级名册，scrypt 加盐哈希） |
+| 数据落盘 | 事件流 JSONL + 课堂快照 JSON（无数据库也能开课） |
+| 部署 | Docker Compose 四容器 + Caddy 自动 HTTPS |
+| 平板壳 | `deploy/android-kid`：aapt2 + d8 手工构建的 WebView APK |
 
 ## 本地运行
 
 ```bash
 corepack pnpm install
-corepack pnpm dev:api
-corepack pnpm dev:teacher
-corepack pnpm dev:student
+corepack pnpm dev:api      # HTTP/Socket.IO  http://localhost:4000
+corepack pnpm dev:teacher  # 教师端        http://localhost:5173
+corepack pnpm dev:student  # 学生端        http://localhost:5174
 ```
 
-默认端口：
+## 部署
 
-- API / Socket.IO: `http://localhost:4000`
-- 教师端: `http://localhost:5173`
-- 学生端: `http://localhost:5174`
+```bash
+docker compose -f docker-compose.territory.yml up -d --build
+```
 
-如果本机还没有 pnpm，Node 22 自带的 Corepack 可以按 `packageManager` 自动使用 `pnpm@9.15.0`。
+四个容器：`api-server`（仅内网 4000）、`teacher-web`、`student-web`、`caddy`（独占 80/443，自动签发证书并按路径反代，`/socket.io/*` 单独转发）。课程素材与课堂数据挂在 `apps/api-server/data`。
 
-## MVP 行为
+## 数据
 
-- 教师端创建课堂并显示课堂码。
-- 学生端输入课堂码，选择 1 到 16 号学生加入。
-- 教师端开始水果蔬菜分类活动。
-- 学生拖动物品时发送比例坐标 `xRatio / yRatio`，`drag_move` 节流到约 12.5 次/秒。
-- 服务端独立维护每个学生状态，记录操作事件到 `apps/api-server/data/operation-events.jsonl`。
-- 教师端 16 宫格实时还原每个学生画面，点击可放大分析。
-- 放大页可拉取学生事件并按时间顺序回放。
+- 教师账号 / 班级名册：PostgreSQL（`hb_teachers`）
+- 课堂事件：`apps/api-server/data/territory-events.jsonl`
+- 课堂快照：`apps/api-server/data/territory-lesson.json`
+- 开场影片与旁白：`apps/api-server/data/intro-story.mp4`、`intro-media/`
 
-## 数据库与部署
+## 平板 APK
 
-`apps/api-server/prisma/schema.prisma` 已包含 MVP 表结构，`docker-compose.yml` 提供 PostgreSQL、Redis、API 和 Nginx 骨架。当前服务端为了降低启动门槛，默认使用内存状态和 JSONL 事件保存；后续可以把 `LessonStore` 替换为 Prisma + Redis 实现。
+```bash
+bash deploy/android-kid/build-apk.sh   # 需要 android-sdk build-tools + 本地签名 keystore
+```
+
+签名密钥不入库（`.gitignore` 已排除 `android-keystore/`），构建机本地保留。
